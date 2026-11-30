@@ -151,8 +151,24 @@ local function register(ent)
     local class=ent:GetClass()
     if class=='rf_geomod_dynamic' or class=='rf_geomod_debris' or class=='prop_ragdoll' then return end
     if not IsValid(ent:GetPhysicsObject()) then return end
-    if ent.GeoModImpactCallback then ent:RemoveCallback('PhysicsCollide',ent.GeoModImpactCallback) end
-    ent.GeoModImpactCallback=ent:AddCallback('PhysicsCollide',G.HandlePhysicsImpact)
+    if ent.GeoModImpactCallback then
+        ent:RemoveCallback('PhysicsCollide',ent.GeoModImpactCallback)
+        ent.GeoModImpactCallback=nil
+    end
+    local collide=ent.PhysicsCollide
+    if type(collide)=='function' then
+        -- Scripted bodies can receive their collision here without dispatching AddCallback.
+        if collide==ent.GeoModImpactMethod then return end
+        local function forward(self,data,...)
+            G.HandlePhysicsImpact(self,data)
+            return collide(self,data,...)
+        end
+        ent.GeoModImpactMethod=forward
+        ent.PhysicsCollide=forward
+    else
+        ent.GeoModImpactMethod=nil
+        ent.GeoModImpactCallback=ent:AddCallback('PhysicsCollide',G.HandlePhysicsImpact)
+    end
 end
 
 hook.Add('OnEntityCreated','rf_geomod_physics_impacts',function(ent)
