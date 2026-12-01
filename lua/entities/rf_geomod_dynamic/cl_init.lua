@@ -175,8 +175,9 @@ end
 function ENT:Think()
     local physics=self:GetPhysicsObject()
     if IsValid(physics) then physics:SetPos(self:GetPos()) physics:SetAngles(self:GetAngles()) end
-    if not self.PendingSnapshot and not self.ActiveSnapshot and self.LocalRevision~=self:GetNWInt('rf_geomod_revision')
-        and (self.NextStateRequest or 0)<CurTime() then
+    local revision=self:GetNWInt('rf_geomod_revision')
+    if not self.PendingSnapshot and not self.ActiveSnapshot and self.LocalRevision~=revision
+        and self.FailedRevision~=revision and (self.NextStateRequest or 0)<CurTime() then
         self.NextStateRequest=CurTime()+1
         net.Start('rf_geomod_request') net.WriteEntity(self) net.SendToServer()
     end
@@ -227,10 +228,11 @@ local function applySnapshot(ent,snapshot,job,checkpoint)
     local pieces=prefix and ent.Pieces or ent.InitialPieces
     local seed=not prefix and pieces or nil
     local firstSurfaceCut=first
+    local failedOp,failure
     for i=first,#cuts do
         local op=cuts[i]
-        pieces=G.ApplyOp(pieces,op,checkpoint)
-        if not pieces then break end
+        pieces,failure=G.ApplyOp(pieces,op,checkpoint)
+        if not pieces then failedOp=i break end
         if op.kind~=G.OP_CUT then
             seed=pieces
             firstSurfaceCut=i+1
@@ -238,7 +240,12 @@ local function applySnapshot(ent,snapshot,job,checkpoint)
     end
     ent.LastClientCSGMs=(job:Time()-started)*1000
     ent.LastReplayedCuts=#cuts-first+1 ent.LastReplayIncremental=prefix
-    if not pieces then ErrorNoHalt('[GeoMod] Snapshot replay failed\n') return end
+    if not pieces then
+        -- Report once per revision; Think stops re-requesting this revision.
+        ent.FailedRevision=snapshot.revision
+        ErrorNoHalt(('[GeoMod] Snapshot replay failed at op %d/%d (%s)\n'):format(failedOp or 0,#cuts,tostring(failure or 'unknown')))
+        return
+    end
     local boundary
     if seed then
         boundary=G.NewLocalBoundary(seed,checkpoint)

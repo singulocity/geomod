@@ -211,7 +211,9 @@ end
 function G.ContactCut(point,radius)
     return {
         center=Vector(math.Round(point.x*8)/8,math.Round(point.y*8)/8,math.Round(point.z*8)/8),
-        radius=math.Clamp(tonumber(radius) or 48,6,150),seed=0,normal=Vector(),
+        -- 1/8-unit radii survive net.WriteFloat exactly. An unrounded double
+        -- gave clients a slightly different cutter, so replay could diverge.
+        radius=math.Round(math.Clamp(tonumber(radius) or 48,6,150)*8)/8,seed=0,normal=Vector(),
     }
 end
 
