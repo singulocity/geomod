@@ -92,14 +92,26 @@ local function clip(piece,n,d)
     local faces, cap = {}, {}
     for _, face in ipairs(piece.faces) do
         local output, points = {}, face.points
-        for i, a in ipairs(points) do
-            local b = points[i%#points+1]
-            local da, db = n:Dot(a)-d, n:Dot(b)-d
-            if da <= EPS then output[#output+1] = a end
-            if (da < -EPS and db > EPS) or (da > EPS and db < -EPS) then
-                local intersection = a+(b-a)*(da/(da-db))
-                output[#output+1] = intersection cap[#cap+1] = intersection
-            elseif math.abs(da) <= EPS then cap[#cap+1] = a end
+        local count = #points
+        if count > 0 then
+            local a = points[1]
+            local da = n:Dot(a)-d
+            local first, firstD = a, da
+            for i = 1, count do
+                local b, db
+                if i < count then
+                    b = points[i+1]
+                    db = n:Dot(b)-d
+                else
+                    b, db = first, firstD
+                end
+                if da <= EPS then output[#output+1] = a end
+                if (da < -EPS and db > EPS) or (da > EPS and db < -EPS) then
+                    local intersection = a+(b-a)*(da/(da-db))
+                    output[#output+1] = intersection cap[#cap+1] = intersection
+                elseif math.abs(da) <= EPS then cap[#cap+1] = a end
+                a, da = b, db
+            end
         end
         if #output >= 3 then
             faces[#faces+1] = {points=output,mat=face.mat,uv=face.uv,nodraw=face.nodraw,
@@ -570,31 +582,42 @@ end
 
 -- Connected groups of pieces: {indices,volume,centroid}, in first-piece order.
 function G.Islands(pieces,contacts,checkpoint)
-    local parent={}
-    for i=1,#pieces do parent[i]=i end
+    local count=#pieces
+    local parent,order={},{}
+    for i=1,count do parent[i]=i order[i]=i end
     local function find(i)
         while parent[i]~=i do parent[i]=parent[parent[i]] i=parent[i] end
         return i
     end
-    for i=1,#pieces-1 do for j=i+1,#pieces do
-        local ri,rj=find(i),find(j)
-        if ri~=rj then
-            local a,b=pieces[i],pieces[j]
-            local row=contacts and contacts[a]
-            if contacts and not row then
-                row=setmetatable({},{__mode='k'}) contacts[a]=row
+    table.sort(order,function(a,b) return pieces[a].low.x<pieces[b].low.x end)
+    for oi=1,count-1 do
+        local i=order[oi]
+        local a=pieces[i]
+        local limit=a.high.x+CONTACT
+        for oj=oi+1,count do
+            local j=order[oj]
+            local b=pieces[j]
+            if b.low.x>limit then break end
+            local ri,rj=find(i),find(j)
+            if ri~=rj then
+                local first,second=a,b
+                if i>j then first,second=b,a end
+                local row=contacts and contacts[first]
+                if contacts and not row then
+                    row=setmetatable({},{__mode='k'}) contacts[first]=row
+                end
+                local adjacent=row and row[second]
+                if adjacent==nil then
+                    adjacent=connected(first,second)
+                    if row then row[second]=adjacent end
+                end
+                if adjacent then
+                    if ri<rj then parent[rj]=ri else parent[ri]=rj end
+                end
             end
-            local adjacent=row and row[b]
-            if adjacent==nil then
-                adjacent=connected(a,b)
-                if row then row[b]=adjacent end
-            end
-            if adjacent then
-                if ri<rj then parent[rj]=ri else parent[ri]=rj end
-            end
+            if checkpoint and oj%16==0 then checkpoint() end
         end
-        if checkpoint and j%16==0 then checkpoint() end
-    end end
+    end
     local islands,byRoot={},{}
     for i,piece in ipairs(pieces) do
         local root=find(i)

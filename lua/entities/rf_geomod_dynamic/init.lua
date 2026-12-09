@@ -91,9 +91,9 @@ end
 function ENT:RestoreHistory(ops,pieces)
     pieces=pieces or G.Replay(ops,nil,nil,self.InitialPieces)
     if not pieces or #pieces==0 then return false,'no surviving convex pieces' end
-    local built,failure=self:BuildPhysics(pieces)
+    local built,failure,mergedPieces=self:BuildPhysics(pieces)
     if not built then return false,failure=='collision_limit' and 'movable collision is too complex' or 'movable collision was rejected' end
-    self.Pieces,self.Cuts,self.CutCount=pieces,ops,countCuts(ops)
+    self.Pieces,self.Cuts,self.CutCount=mergedPieces or pieces,ops,countCuts(ops)
     self.LastCutResult=nil self.LastDamageResult='restored'
     self.Revision=(self.Revision or 0)+1
     self:SetNWInt('rf_geomod_revision',self.Revision)
@@ -160,16 +160,22 @@ function ENT:SendState(ply)
     if IsValid(ply) then net.Send(ply) else
         net.Broadcast()
         self.StateDirty=false self.NextStateSend=nil
+        self.LastStateSent=CurTime()
         self.StateBroadcasts=(self.StateBroadcasts or 0)+1
     end
 end
 
 function ENT:QueueState()
-    -- Coalesce network snapshots, not explosions. Authoritative carving and
-    -- collision still process every hit; clients receive the newest full state.
+    -- Send the first cut immediately so single hits feel instant; coalesce
+    -- rapid bursts to at most one snapshot per 50ms.
+    local now=CurTime()
+    if not self.StateDirty and (self.LastStateSent or 0)+.05<=now then
+        self:SendState()
+        return
+    end
     self.StateDirty=true
-    self.NextStateSend=self.NextStateSend or CurTime()+.05
-    self:NextThink(CurTime())
+    self.NextStateSend=self.NextStateSend or math.max(now,(self.LastStateSent or 0)+.05)
+    self:NextThink(self.NextStateSend)
 end
 
 function ENT:Think()
@@ -223,9 +229,13 @@ function ENT:QueueCarve(position,normal,radius,effectOrigin,onComplete,travel,co
     if (self.CutCount or 0)>=G.MaxCuts or #self.Cuts>=G.MaxOps-1 then
         self.LastCutResult='cut_history_limit'
         self:SetNWString('rf_geomod_status',CUT_MESSAGES.cut_history_limit)
+        if onComplete then onComplete(false,'cut_history_limit') end
         return false
     end
-    if (self.CutCount or 0)+(self.PendingCuts or 0)>=G.MaxCuts then return false end
+    if (self.CutCount or 0)+(self.PendingCuts or 0)>=G.MaxCuts then
+        if onComplete then onComplete(false,'cut_history_limit') end
+        return false
+    end
     self.CutRequests=self.CutRequests or {}
     self.CutRequests[#self.CutRequests+1]={position=position,normal=normal,radius=radius,
         effectOrigin=effectOrigin,seed=contact and contact.seed or math.random(1,65535),
@@ -241,12 +251,12 @@ function ENT:CarveAt(position,normal,radius,effectOrigin,onComplete)
         self:WorldToLocal(effectOrigin or position),onComplete)
 end
 
-function ENT:CutContact(point,normal,radius,fracture,impact)
+function ENT:CutContact(point,normal,radius,fracture,impact,onComplete)
     local position=self:WorldToLocal(point)
     local direction=self:WorldToLocal(self:GetPos()+normal)
     local sourceDirection=fracture and self:WorldToLocal(self:GetPos()+fracture)
     local op=fracture and G.ContactFracture(position,radius) or G.ContactCut(position,radius)
-    return self:QueueCarve(position,direction,radius,nil,nil,nil,op,sourceDirection,impact)
+    return self:QueueCarve(position,direction,radius,nil,onComplete,nil,op,sourceDirection,impact)
 end
 
 function ENT:PhysicsCollide(data)
@@ -320,8 +330,9 @@ function ENT:PlanCut(pieces,request,checkpoint)
         remaining,extracted,debrisPieces={},nil,pieces
         removed=removed+remainingVolume
     end
-    local hulls,failure=self:PrepareCollision(remaining,checkpoint)
+    local hulls,failure,mergedRemaining=self:PrepareCollision(remaining,checkpoint)
     if not hulls then return nil,failure=='collision_limit' and failure or 'physics_rebuild_failed' end
+    remaining=mergedRemaining or remaining
     local sourceDirection=request.fracture or (request.travel and -request.travel)
         or ((request.effectOrigin or request.position)-position)
     return {pieces=remaining,hulls=hulls,op=op,origin=request.effectOrigin or position,normal=normal,
@@ -405,7 +416,7 @@ function ENT:ApplyCuts(job,checkpoint)
             local message=request.message or CUT_MESSAGES[request.result]
             if message or request.result=='accepted' then self:SetNWString('rf_geomod_status',message or '') end
         end
-        if request.done then request.done(request.result=='accepted') end
+        if request.done then request.done(request.result=='accepted',request.result) end
     end
 end
 
@@ -707,7 +718,7 @@ local function validMaterial(path)
     return path
 end
 
-G.WallLimits={thickness={2,256},width={8,1024},height={8,1024},repeat_size={8,1024}}
+G.WallLimits={thickness={2,64},width={8,512},height={8,512},repeat_size={8,1024}}
 
 -- Clamp an untrusted toolgun or duplicator configuration.
 function G.SanitizeWallConfig(input)

@@ -4,13 +4,24 @@ local EPS=0.001
 
 local function clipPolygon(points,n,d,inside)
     local out={}
-    for i,a in ipairs(points) do
-        local b=points[i%#points+1]
-        local da,db=n:Dot(a)-d,n:Dot(b)-d
+    local count=#points
+    if count==0 then return out end
+    local a=points[1]
+    local da=n:Dot(a)-d
+    local first,firstD=a,da
+    for i=1,count do
+        local b,db
+        if i<count then
+            b=points[i+1]
+            db=n:Dot(b)-d
+        else
+            b,db=first,firstD
+        end
         if (inside and da<=EPS) or (not inside and da>=-EPS) then out[#out+1]=a end
         if (da < -EPS and db > EPS) or (da > EPS and db < -EPS) then
             out[#out+1]=a+(b-a)*(da/(da-db))
         end
+        a,da=b,db
     end
     return out
 end
@@ -67,11 +78,25 @@ local function overlaps(low,high,other)
         and low.z<=other.high.z+EPS and high.z>=other.low.z-EPS
 end
 
+local function polygonOverlaps(points,other)
+    local lx,ly,lz=math.huge,math.huge,math.huge
+    local hx,hy,hz=-math.huge,-math.huge,-math.huge
+    for i=1,#points do
+        local p=points[i]
+        local x,y,z=p.x,p.y,p.z
+        if x<lx then lx=x end if x>hx then hx=x end
+        if y<ly then ly=y end if y>hy then hy=y end
+        if z<lz then lz=z end if z>hz then hz=z end
+    end
+    return lx<=other.high.x+EPS and hx>=other.low.x-EPS
+        and ly<=other.high.y+EPS and hy>=other.low.y-EPS
+        and lz<=other.high.z+EPS and hz>=other.low.z-EPS
+end
+
 local function subtractFrom(polygons,solid,checkpoint)
     local result={}
     for _,polygon in ipairs(polygons) do
-        local low,high=polygonBounds(polygon)
-        local fragments=overlaps(low,high,solid) and subtract(polygon,solid.planes) or {polygon}
+        local fragments=polygonOverlaps(polygon,solid) and subtract(polygon,solid.planes) or {polygon}
         for _,fragment in ipairs(fragments) do result[#result+1]=fragment end
         checkpoint()
     end
@@ -111,9 +136,22 @@ local function ownerKey(volume,p)
         math.max(0,math.floor(relative.z/(volume.chunkCells[3]*volume.spacing.z))))
 end
 
+local function expandBounds(bounds,low,high)
+    if not bounds then
+        return {low=Vector(low.x,low.y,low.z),high=Vector(high.x,high.y,high.z)}
+    end
+    local bl,bh=bounds.low,bounds.high
+    if low.x<bl.x then bl.x=low.x end if low.y<bl.y then bl.y=low.y end if low.z<bl.z then bl.z=low.z end
+    if high.x>bh.x then bh.x=high.x end if high.y>bh.y then bh.y=high.y end if high.z>bh.z then bh.z=high.z end
+    return bounds
+end
+
 local function addShape(state,key,points,normal,face)
     local low,high=polygonBounds(points)
-    state.shapes[#state.shapes+1]={key=key,points=points,normal=normal,face=face,low=low,high=high}
+    local list=state.byKey[key]
+    if not list then list={} state.byKey[key]=list end
+    list[#list+1]={key=key,points=points,normal=normal,face=face,low=low,high=high}
+    state.keyBounds[key]=expandBounds(state.keyBounds[key],low,high)
     state.dirty[key]=true
 end
 
@@ -128,28 +166,44 @@ local function signedVolume(points,origin)
 end
 
 local function cutBoundary(volume,state,cut,checkpoint,removedFaces)
-    local previous=state.shapes
-    state.shapes={}
     local removed=0
     local changed=0
-    for _,shape in ipairs(previous) do
-        local fragments,interior
-        if overlaps(shape.low,shape.high,cut) then
-            fragments,interior=subtract(shape.points,cut.planes,shape.normal)
-        end
-        if not fragments or fragments[1]==shape.points then
-            state.shapes[#state.shapes+1]=shape
-        else
-            state.dirty[shape.key]=true
-            changed=changed+1
-            if removedFaces then removedFaces[#removedFaces+1]={points=interior,normal=shape.normal} end
-            removed=removed+signedVolume(shape.points,cut.center)
-            for _,points in ipairs(fragments) do
-                removed=removed-signedVolume(points,cut.center)
-                addShape(state,shape.key,points,shape.normal,shape.face)
+    for key,previous in pairs(state.byKey) do
+        local kb=state.keyBounds[key]
+        if kb and overlaps(kb.low,kb.high,cut) then
+            local nextList,nextBounds,modified={},nil,false
+            for _,shape in ipairs(previous) do
+                local fragments,interior
+                if overlaps(shape.low,shape.high,cut) then
+                    fragments,interior=subtract(shape.points,cut.planes,shape.normal)
+                end
+                if not fragments or fragments[1]==shape.points then
+                    nextList[#nextList+1]=shape
+                    nextBounds=expandBounds(nextBounds,shape.low,shape.high)
+                else
+                    modified=true
+                    state.dirty[key]=true
+                    changed=changed+1
+                    if removedFaces then removedFaces[#removedFaces+1]={points=interior,normal=shape.normal} end
+                    removed=removed+signedVolume(shape.points,cut.center)
+                    for _,points in ipairs(fragments) do
+                        removed=removed-signedVolume(points,cut.center)
+                        local low,high=polygonBounds(points)
+                        nextList[#nextList+1]={key=key,points=points,normal=shape.normal,face=shape.face,low=low,high=high}
+                        nextBounds=expandBounds(nextBounds,low,high)
+                    end
+                end
+                checkpoint()
+            end
+            if modified then
+                state.byKey[key]=nextList
+                state.keyBounds[key]=nextBounds
             end
         end
-        checkpoint()
+    end
+    local overlappingCuts={}
+    for _,earlier in ipairs(state.cuts) do
+        if overlaps(cut.low,cut.high,earlier) then overlappingCuts[#overlappingCuts+1]=earlier end
     end
     for _,face in ipairs(cut.faces) do
         local low,high=polygonBounds(face.points)
@@ -171,12 +225,18 @@ local function cutBoundary(volume,state,cut,checkpoint,removedFaces)
                 if #polygon>=3 then
                     local fragments={polygon}
                     for j=1,i-1 do
-                        fragments=subtractFrom(fragments,pieces[j],checkpoint)
-                        if #fragments==0 then break end
+                        if overlaps(low,high,pieces[j]) then
+                            fragments=subtractFrom(fragments,pieces[j],checkpoint)
+                            if #fragments==0 then break end
+                        end
                     end
-                    for _,earlier in ipairs(state.cuts) do
-                        fragments=subtractFrom(fragments,earlier,checkpoint)
-                        if #fragments==0 then break end
+                    if #fragments>0 then
+                        for _,earlier in ipairs(overlappingCuts) do
+                            if overlaps(low,high,earlier) then
+                                fragments=subtractFrom(fragments,earlier,checkpoint)
+                                if #fragments==0 then break end
+                            end
+                        end
                     end
                     local key=ownerKey(volume,piece.low)
                     local normal=-face.plane.normal
@@ -197,12 +257,12 @@ end
 local function boundaryState(volume,checkpoint)
     local state=volume.authoredBoundary
     if not state then
-        state={shapes={},cuts={},triangles={},dirty={}}
+        state={byKey={},keyBounds={},cuts={},triangles={},dirty={}}
         volume.authoredBoundary=state
         for _,polygon in ipairs(volume.boundaryExterior or volume.exterior) do
             local low=polygonBounds(polygon.points)
             addShape(state,ownerKey(volume,low),polygon.points,polygon.normal,polygon.origin_face)
-            checkpoint()
+            if checkpoint then checkpoint() end
         end
     end
     return state
@@ -212,8 +272,31 @@ function RFGeoMod.NewLocalBoundary(pieces,checkpoint)
     return {pieces=pieces,exterior=RFGeoMod.ExposedFaces(pieces,checkpoint),queryCuts={},revision=0}
 end
 
+function RFGeoMod.CloneLocalBoundary(old)
+    local state=old.authoredBoundary
+    local byKey,keyBounds,cuts,queryCuts={},{},{},{}
+    for key,list in pairs(state.byKey) do
+        local copy={}
+        for i=1,#list do copy[i]=list[i] end
+        byKey[key]=copy
+    end
+    for key,kb in pairs(state.keyBounds) do
+        keyBounds[key]={low=Vector(kb.low.x,kb.low.y,kb.low.z),high=Vector(kb.high.x,kb.high.y,kb.high.z)}
+    end
+    for i=1,#state.cuts do cuts[i]=state.cuts[i] end
+    for i=1,#old.queryCuts do queryCuts[i]=old.queryCuts[i] end
+    return {pieces=old.pieces,exterior=old.exterior,queryCuts=queryCuts,revision=old.revision,
+        authoredBoundary={byKey=byKey,keyBounds=keyBounds,cuts=cuts,triangles={},dirty={}}}
+end
+
 function RFGeoMod.AuthoredPolygons(volume,checkpoint)
-    return boundaryState(volume,checkpoint).shapes
+    local state=boundaryState(volume,checkpoint)
+    if state.byKey['local'] then return state.byKey['local'] end
+    local all={}
+    for _,list in pairs(state.byKey) do
+        for i=1,#list do all[#all+1]=list[i] end
+    end
+    return all
 end
 
 -- Rebase the surviving shell after an entire connected island leaves.
@@ -246,13 +329,20 @@ end
 -- Accept a static cut from the same boundary that will paint and collide.
 -- A replay applies the server's accepted history in its original order.
 function RFGeoMod.CutAuthoredBoundary(volume,op,checkpoint,replay,removedFaces)
+    checkpoint=checkpoint or function() end
     local state=boundaryState(volume,checkpoint)
-    local shapes,dirty=state.shapes,state.dirty
+    local savedByKey,savedKeyBounds,dirty={},{},state.dirty
+    if not replay then
+        for key,list in pairs(state.byKey) do savedByKey[key]=list end
+        for key,kb in pairs(state.keyBounds) do
+            savedKeyBounds[key]={low=Vector(kb.low.x,kb.low.y,kb.low.z),high=Vector(kb.high.x,kb.high.y,kb.high.z)}
+        end
+    end
     state.dirty={}
     local cut=cutter(op)
     local removed,changed=cutBoundary(volume,state,cut,checkpoint,removedFaces)
     if not replay and removed<=EPS then
-        state.shapes,state.dirty=shapes,dirty
+        state.byKey,state.keyBounds,state.dirty=savedByKey,savedKeyBounds,dirty
         return 0,0
     end
     for key in pairs(dirty) do state.dirty[key]=true end
@@ -271,11 +361,12 @@ end
 -- Reuse the original polygons and surviving fragments across cuts. A face's
 -- chunk ownership remains stable even when it spans the chunk's grid bounds.
 function RFGeoMod.AuthoredBoundary(volume,checkpoint)
+    checkpoint=checkpoint or function() end
     local state=boundaryState(volume,checkpoint)
-    for key in pairs(state.dirty) do state.triangles[key]={} end
-    for _,shape in ipairs(state.shapes) do
-        if state.dirty[shape.key] then
-            local triangles=state.triangles[shape.key]
+    for key in pairs(state.dirty) do
+        local triangles={}
+        state.triangles[key]=triangles
+        for _,shape in ipairs(state.byKey[key] or {}) do
             local points=shape.points
             local face=shape.face
             for i=2,#points-1 do
@@ -284,8 +375,8 @@ function RFGeoMod.AuthoredBoundary(volume,checkpoint)
                     triangles[#triangles+1]={a,b,c,normal=shape.normal,mat=face and face.mat or 1,face=face}
                 end
             end
+            checkpoint()
         end
-        checkpoint()
     end
     state.dirty={}
     return state.triangles

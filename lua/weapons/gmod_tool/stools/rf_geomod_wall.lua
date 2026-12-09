@@ -13,14 +13,14 @@ local DEFAULTS = {
     height = "128",
     hardness = "50",
     weight_multiplier = "1",
-    frozen = "0",
+    frozen = "1",
     surface_repeat = "128",
     cut_repeat = "128",
 }
 TOOL.ClientConVar = DEFAULTS
 
 local function sizes(get)
-    local limits = {thickness = {2, 256}, width = {8, 1024}, height = {8, 1024}}
+    local limits = {thickness = {2, 64}, width = {8, 512}, height = {8, 512}}
     local function value(name, default)
         return math.Round(math.Clamp(tonumber(get(name)) or default, limits[name][1], limits[name][2]))
     end
@@ -179,9 +179,9 @@ function TOOL.BuildCPanel(panel)
     local defaults = {}
     for name, value in pairs(DEFAULTS) do defaults["rf_geomod_wall_" .. name] = value end
     panel:ToolPresets("rf_geomod_wall", defaults)
-    panel:NumSlider("Thickness", "rf_geomod_wall_thickness", 2, 256, 0)
-    panel:NumSlider("Width", "rf_geomod_wall_width", 8, 1024, 0)
-    panel:NumSlider("Height", "rf_geomod_wall_height", 8, 1024, 0)
+    panel:NumSlider("Thickness", "rf_geomod_wall_thickness", 2, 64, 0)
+    panel:NumSlider("Width", "rf_geomod_wall_width", 8, 512, 0)
+    panel:NumSlider("Height", "rf_geomod_wall_height", 8, 512, 0)
     panel:NumSlider("Hardness", "rf_geomod_wall_hardness", 0, 100, 0)
     panel:ControlHelp("0 = soft rock. 50 = standard craters. 100 = hard concrete.")
     local weight = RFGeoMod.WeightMultiplierLimits

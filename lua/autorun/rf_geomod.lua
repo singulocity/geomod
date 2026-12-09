@@ -38,6 +38,13 @@ if CLIENT then
     language.Add('Undone_rf_geomod_wall','Undone GeoMod wall')
 end
 if SERVER then
+    util.AddNetworkString('rf_geomod_notify')
+    function RFGeoMod.NotifyError(ply,message)
+        if not IsValid(ply) or not ply:IsPlayer() or not isstring(message) or message=='' then return end
+        net.Start('rf_geomod_notify')
+        net.WriteString(message)
+        net.Send(ply)
+    end
     include('rf_geomod/effects.lua')
     include('rf_geomod/physics_impacts.lua')
     hook.Add('PlayerInitialSpawn','rf_geomod_join_state',function(ply)
@@ -62,5 +69,11 @@ if SERVER then
         end
     end)
 else
+    net.Receive('rf_geomod_notify',function()
+        local message=net.ReadString()
+        if message=='' then return end
+        notification.AddLegacy(message,NOTIFY_ERROR,5)
+        surface.PlaySound('buttons/button10.wav')
+    end)
     include('rf_geomod/effects_client.lua')
 end

@@ -114,7 +114,8 @@ local function mirrorPieces(wall,history,last,checkpoint)
     for i=(wall.DetachApplied or 0)+1,last do
         local op=history[i]
         if op.detach then
-            local island=G.NearestIsland(G.Islands(pieces,nil,checkpoint),op.center)
+            wall.IslandContacts=wall.IslandContacts or setmetatable({},{__mode='k'})
+            local island=G.NearestIsland(G.Islands(pieces,wall.IslandContacts,checkpoint),op.center)
             if not island then return end
             local member={}
             for _,index in ipairs(island.indices) do member[index]=true end
@@ -356,7 +357,8 @@ if SERVER then
         local pieces=mirrorPieces(wall,history,#history,checkpoint)
         if not pieces then return end
         local children={}
-        local islands=G.Islands(pieces,nil,checkpoint)
+        wall.IslandContacts=wall.IslandContacts or setmetatable({},{__mode='k'})
+        local islands=G.Islands(pieces,wall.IslandContacts,checkpoint)
         for _,island in ipairs(islands) do
             local members={}
             for _,index in ipairs(island.indices) do members[#members+1]=pieces[index] end

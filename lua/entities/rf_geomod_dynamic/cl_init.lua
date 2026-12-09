@@ -153,7 +153,11 @@ function ENT:Draw(flags)
     end
     self.RenderMatrix=self:GetWorldTransformMatrix()
     self:UpdateLightCube()
-    local function drawMesh() self:DrawWallSurface() end
+    local drawMesh=self.DrawMeshFn
+    if not drawMesh then
+        drawMesh=function() self:DrawWallSurface() end
+        self.DrawMeshFn=drawMesh
+    end
     cam.PushModelMatrix(self.RenderMatrix)
     render.SuppressEngineLighting(true)
     render.SetLocalModelLights()
@@ -250,10 +254,7 @@ local function applySnapshot(ent,snapshot,job,checkpoint)
     if seed then
         boundary=G.NewLocalBoundary(seed,checkpoint)
     else
-        local old=ent.CutBoundary
-        local state=old.authoredBoundary
-        boundary={pieces=old.pieces,exterior=old.exterior,queryCuts=copyArray(old.queryCuts),revision=old.revision,
-            authoredBoundary={shapes=state.shapes,cuts=copyArray(state.cuts),triangles={},dirty={}}}
+        boundary=G.CloneLocalBoundary(ent.CutBoundary)
     end
     for i=firstSurfaceCut,#cuts do G.CutAuthoredBoundary(boundary,cuts[i],checkpoint,true) end
 
@@ -263,12 +264,14 @@ local function applySnapshot(ent,snapshot,job,checkpoint)
     local meshStarted=job:Time()
     local triangles,count=ent:GenerateMeshes(mesh,checkpoint)
     ent.LightBuildMs=(job:Time()-meshStarted)*1000
-    if not ent:BuildPhysics(pieces,checkpoint) then
+    local built,_,mergedPieces=ent:BuildPhysics(pieces,checkpoint)
+    if not built then
         freeMeshes(mesh.bundle)
         ent.BuildingBundle=nil
         ErrorNoHalt('[GeoMod] Client collision rebuild failed\n')
         return
     end
+    pieces=mergedPieces or pieces
     freeMeshes(ent.RenderBundle)
     ent.BuildingBundle=nil
     ent.RenderBundle,ent.RenderTriangles=mesh.bundle,triangles

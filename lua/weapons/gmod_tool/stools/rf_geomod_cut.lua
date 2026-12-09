@@ -8,6 +8,13 @@ local function target(trace)
     return RFGeoMod.ContactWall(trace.Entity)
 end
 
+local DENY_MESSAGES = {
+    complexity_limit = "Cut denied: wall would be too complex.",
+    collision_limit = "Cut denied: wall would be too complex.",
+    cut_history_limit = "Cut denied: wall cut limit reached.",
+    physics_rebuild_failed = "Cut denied: wall physics could not rebuild this cut.",
+}
+
 function TOOL:LeftClick(trace)
     local wall = target(trace)
     if not IsValid(wall) then return false end
@@ -15,9 +22,23 @@ function TOOL:LeftClick(trace)
     local ply = self:GetOwner()
     local now = CurTime()
     if now < (ply.GeoModNextToolCut or 0) then return false end
-    if not RFGeoMod.CutContact(wall, trace.HitPos, trace.HitNormal, self:GetClientNumber("radius", 48)) then
-        return false
+    local function onCutResult(accepted, reason)
+        if accepted or not IsValid(ply) then return end
+        local message = DENY_MESSAGES[reason]
+        if not message then return end
+        local current = CurTime()
+        if current < (ply.GeoModNextDenyNotify or 0) then return end
+        ply.GeoModNextDenyNotify = current + 0.35
+        RFGeoMod.NotifyError(ply, message)
     end
+    local radius = self:GetClientNumber("radius", 48)
+    local ok
+    if wall:GetClass() == "rf_geomod_dynamic" then
+        ok = wall:CutContact(trace.HitPos, trace.HitNormal, radius, nil, nil, onCutResult)
+    else
+        ok = RFGeoMod.CutContact(wall, trace.HitPos, trace.HitNormal, radius)
+    end
+    if not ok then return false end
     ply.GeoModNextToolCut = now + .15
     return true
 end

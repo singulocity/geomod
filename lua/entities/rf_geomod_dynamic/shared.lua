@@ -190,14 +190,15 @@ local function collisionHulls(pieces,checkpoint)
 end
 
 function ENT:PrepareCollision(pieces,checkpoint)
-    if #pieces==0 then return {} end
+    if #pieces==0 then return {},nil,pieces end
     local hulls=collisionHulls(pieces,checkpoint)
     if #hulls>MAX_COLLISION_HULLS then
-        hulls=collisionHulls(RFGeoMod.MergeConvexPieces(pieces,checkpoint),checkpoint)
+        pieces=RFGeoMod.MergeConvexPieces(pieces,checkpoint)
+        hulls=collisionHulls(pieces,checkpoint)
         if #hulls>MAX_COLLISION_HULLS then return false,'collision_limit' end
     end
     if #hulls==0 then return false,'empty_collision' end
-    return hulls
+    return hulls,nil,pieces
 end
 
 function ENT:BuildPhysics(pieces,checkpoint,hulls)
@@ -206,10 +207,12 @@ function ENT:BuildPhysics(pieces,checkpoint,hulls)
         self:PhysicsDestroy() self:SetSolid(SOLID_NONE)
         return true
     end
+    local mergedPieces=pieces
     if not hulls then
         local failure
-        hulls,failure=self:PrepareCollision(pieces,checkpoint)
+        hulls,failure,mergedPieces=self:PrepareCollision(pieces,checkpoint)
         if not hulls then return false,failure end
+        pieces=mergedPieces
     end
     if checkpoint then checkpoint() end
     if SERVER and self:IsPlayerHolding() then return false,'held' end
@@ -247,7 +250,7 @@ function ENT:BuildPhysics(pieces,checkpoint,hulls)
     else
         physics:EnableMotion(false)
     end
-    return true
+    return true,nil,mergedPieces
 end
 
 function ENT:ConfigureBounds()

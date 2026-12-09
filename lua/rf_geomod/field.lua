@@ -32,6 +32,7 @@ function V.Step(job,budget)
 end
 
 function V.SameTriangles(a,b)
+    if a==b then return true end
     if not a or not b or #a~=#b then return false end
     for i,t in ipairs(a) do
         local u=b[i]
