@@ -8,7 +8,11 @@ local shadowMaterial=Material('models/debug/debugwhite')
 local depthFlags=bit.bor(STUDIO_SHADOWDEPTHTEXTURE or 0,STUDIO_SSAODEPTHTEXTURE or 0)
 local function wallMaterial(path)
     if not materials[path] then
-        local texture=Material(path):GetTexture('$basetexture')
+        local source=Material(path)
+        local texture=source:GetTexture('$basetexture')
+        -- Some Material tool entries (shiny, wireframe, cubemap) have no base
+        -- texture; draw those with their own shader rather than a dev texture.
+        if not texture and not source:IsError() then materials[path]=source return source end
         materials[path]=CreateMaterial('rf_geomod_movable_'..util.CRC(path),'VertexLitGeneric',{
             ['$basetexture']=texture and texture:GetName() or 'dev/dev_measurewall01a',
             ['$nocull']='0'})
@@ -135,11 +139,18 @@ function ENT:GetRenderMesh()
     return self.RenderBundle and self.RenderBundle.shadow
 end
 
+-- Mesh slot 2 holds the broken inside (face.mat 1, the cut material); every
+-- other slot is outside surface. The Material tool's override (RF-170) is the
+-- entity's networked material and replaces only the outside.
+local CUT_SLOT=2
 function ENT:DrawWallSurface()
     local bundle=self.RenderBundle
+    local override=self:GetMaterial()
+    if override=='' then override=nil end
     for i,mesh in ipairs(bundle.meshes) do
         if #self.RenderTriangles[i]>0 then
-            render.SetMaterial(wallMaterial(bundle.materials[i])) mesh:Draw()
+            local path=override and i~=CUT_SLOT and override or bundle.materials[i]
+            render.SetMaterial(wallMaterial(path)) mesh:Draw()
         end
     end
 end

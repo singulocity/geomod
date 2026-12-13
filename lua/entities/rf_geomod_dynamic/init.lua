@@ -481,6 +481,13 @@ function ENT:SpawnChunk(baseOps,island,pieces,checkpoint)
     end
     child.GeoModSourceWall=self
     child.RFGeoModOwner=self.RFGeoModOwner
+    -- Detached pieces keep a Material tool override (RF-170) and its duplicator record.
+    local override=self:GetMaterial()
+    if override~='' then
+        child:SetMaterial(override)
+        local record=self.EntityMods and self.EntityMods.material
+        if record then duplicator.StoreEntityModifier(child,'material',table.Copy(record)) end
+    end
     child:SetPos(self:LocalToWorld(center)) child:SetAngles(self:GetAngles())
     child:Spawn()
     if not child.Pieces then child:Remove() return false end
@@ -783,6 +790,8 @@ end
 -- generated geometry, meshes or physics tables.
 function ENT:OnEntityCopyTableFinish(data)
     for key in pairs(self:GetTable()) do data[key]=nil end
+    -- Keep tool modifiers (Material tool override, RF-170) so pastes reapply them.
+    data.EntityMods=self.EntityMods and table.Copy(self.EntityMods)
     local physics=self:GetPhysicsObject()
     data.RFGeoModWall={config=table.Copy(self.WallKeyValues or {}),ops=copyOps(self.Cuts),
         frozen=IsValid(physics) and not physics:IsMotionEnabled()}
