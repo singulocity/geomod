@@ -3,9 +3,20 @@ RFGeoMod=RFGeoMod or {}
 local EPS=0.001
 
 local function clipPolygon(points,n,d,inside)
-    local out={}
     local count=#points
-    if count==0 then return out end
+    if count==0 then return {} end
+    local allIn,allOut=true,true
+    for i=1,count do
+        local dist=n:Dot(points[i])-d
+        if inside then
+            if dist>EPS then allIn=false else allOut=false end
+        else
+            if dist<-EPS then allIn=false else allOut=false end
+        end
+    end
+    if allIn then return points end
+    if allOut then return {} end
+    local out={}
     local a=points[1]
     local da=n:Dot(a)-d
     local first,firstD=a,da
@@ -106,7 +117,10 @@ end
 local function cutter(op)
     local planes=RFGeoMod.CutterPlanes(op.radius,op.seed,op.normal,op.bore,op.ram)
     local extent=op.ram and RFGeoMod.RamCutExtent(op.ram) or op.radius*3
-    local bounds=Vector(extent,extent,extent)
+    -- Contact cuts have six axis-aligned planes at exactly one radius.
+    -- Keep the larger construction quad for clipping the diagonal faces.
+    local bound=not op.ram and not op.bore and op.seed==0 and op.radius or extent
+    local bounds=Vector(bound,bound,bound)
     local cuts={planes=planes,faces={},center=op.center,low=op.center-bounds,high=op.center+bounds}
     for _,p in ipairs(planes) do p.d=p.d+p.normal:Dot(op.center) end
     for _,p in ipairs(planes) do
@@ -149,7 +163,15 @@ end
 local function addShape(state,key,points,normal,face)
     local low,high=polygonBounds(points)
     local list=state.byKey[key]
-    if not list then list={} state.byKey[key]=list end
+    if not list then list={} state.byKey[key]=list
+    elseif not state.dirty[key] then
+        -- Copy on first append so a rejected cut can restore the old lists.
+        local copy={}
+        for i,shape in ipairs(list) do copy[i]=shape end
+        list=copy state.byKey[key]=list
+        local b=state.keyBounds[key]
+        if b then state.keyBounds[key]=expandBounds(nil,b.low,b.high) end
+    end
     list[#list+1]={key=key,points=points,normal=normal,face=face,low=low,high=high}
     state.keyBounds[key]=expandBounds(state.keyBounds[key],low,high)
     state.dirty[key]=true
@@ -168,10 +190,11 @@ end
 local function cutBoundary(volume,state,cut,checkpoint,removedFaces)
     local removed=0
     local changed=0
+    local moved={}
     for key,previous in pairs(state.byKey) do
         local kb=state.keyBounds[key]
         if kb and overlaps(kb.low,kb.high,cut) then
-            local nextList,nextBounds,modified={},nil,false
+            local nextList,localAdded,nextBounds,modified={},{},nil,false
             for _,shape in ipairs(previous) do
                 local fragments,interior
                 if overlaps(shape.low,shape.high,cut) then
@@ -189,17 +212,28 @@ local function cutBoundary(volume,state,cut,checkpoint,removedFaces)
                     for _,points in ipairs(fragments) do
                         removed=removed-signedVolume(points,cut.center)
                         local low,high=polygonBounds(points)
-                        nextList[#nextList+1]={key=key,points=points,normal=shape.normal,face=shape.face,low=low,high=high}
-                        nextBounds=expandBounds(nextBounds,low,high)
+                        local owner=volume.sourceChunkList and ownerKey(volume,(low+high)*.5) or key
+                        if owner==key then
+                            localAdded[#localAdded+1]={key=key,points=points,normal=shape.normal,face=shape.face,low=low,high=high}
+                            nextBounds=expandBounds(nextBounds,low,high)
+                        else
+                            moved[#moved+1]={key=owner,points=points,normal=shape.normal,face=shape.face}
+                        end
                     end
                 end
                 checkpoint()
             end
             if modified then
+                for i=1,#localAdded do nextList[#nextList+1]=localAdded[i] end
                 state.byKey[key]=nextList
                 state.keyBounds[key]=nextBounds
             end
         end
+    end
+    -- Reassign only after clipping, so moved fragments aren't cut twice.
+    for _,fragment in ipairs(moved) do
+        addShape(state,fragment.key,fragment.points,fragment.normal,fragment.face)
+        checkpoint()
     end
     local overlappingCuts={}
     for _,earlier in ipairs(state.cuts) do
@@ -223,27 +257,29 @@ local function cutBoundary(volume,state,cut,checkpoint,removedFaces)
                     if #polygon<3 then break end
                 end
                 if #polygon>=3 then
+                    local pl,ph=polygonBounds(polygon)
                     local fragments={polygon}
                     for j=1,i-1 do
-                        if overlaps(low,high,pieces[j]) then
+                        if overlaps(pl,ph,pieces[j]) then
                             fragments=subtractFrom(fragments,pieces[j],checkpoint)
                             if #fragments==0 then break end
                         end
                     end
                     if #fragments>0 then
                         for _,earlier in ipairs(overlappingCuts) do
-                            if overlaps(low,high,earlier) then
+                            if overlaps(pl,ph,earlier) then
                                 fragments=subtractFrom(fragments,earlier,checkpoint)
                                 if #fragments==0 then break end
                             end
                         end
                     end
-                    local key=ownerKey(volume,piece.low)
                     local normal=-face.plane.normal
                     for _,points in ipairs(fragments) do
                         removed=removed-signedVolume(points,cut.center)
                         changed=changed+1
                         if removedFaces then removedFaces[#removedFaces+1]={points=points,normal=face.plane.normal} end
+                        local fl,fh=polygonBounds(points)
+                        local key=ownerKey(volume,volume.sourceChunkList and (fl+fh)*.5 or piece.low)
                         addShape(state,key,points,normal)
                     end
                 end
@@ -334,9 +370,7 @@ function RFGeoMod.CutAuthoredBoundary(volume,op,checkpoint,replay,removedFaces)
     local savedByKey,savedKeyBounds,dirty={},{},state.dirty
     if not replay then
         for key,list in pairs(state.byKey) do savedByKey[key]=list end
-        for key,kb in pairs(state.keyBounds) do
-            savedKeyBounds[key]={low=Vector(kb.low.x,kb.low.y,kb.low.z),high=Vector(kb.high.x,kb.high.y,kb.high.z)}
-        end
+        for key,kb in pairs(state.keyBounds) do savedKeyBounds[key]=kb end
     end
     state.dirty={}
     local cut=cutter(op)
@@ -348,7 +382,7 @@ function RFGeoMod.CutAuthoredBoundary(volume,op,checkpoint,replay,removedFaces)
     for key in pairs(dirty) do state.dirty[key]=true end
     cut.faces=nil
     state.cuts[#state.cuts+1]=cut
-    local query={}
+    local query={lx=cut.low.x,ly=cut.low.y,lz=cut.low.z,hx=cut.high.x,hy=cut.high.y,hz=cut.high.z}
     for _,plane in ipairs(cut.planes) do
         local n=plane.normal
         query[#query+1]={n.x,n.y,n.z,plane.d,n}
@@ -358,8 +392,7 @@ function RFGeoMod.CutAuthoredBoundary(volume,op,checkpoint,replay,removedFaces)
     return math.max(0,removed),changed
 end
 
--- Reuse the original polygons and surviving fragments across cuts. A face's
--- chunk ownership remains stable even when it spans the chunk's grid bounds.
+-- Reuse untouched polygons. Only retriangulate changed source and destination chunks.
 function RFGeoMod.AuthoredBoundary(volume,checkpoint)
     checkpoint=checkpoint or function() end
     local state=boundaryState(volume,checkpoint)
@@ -385,67 +418,95 @@ end
 function RFGeoMod.ExposedFaces(pieces,checkpoint)
     checkpoint=checkpoint or function() end
     local result,stats={},{input_faces=0,output_faces=0,buried_faces=0,input_area=0,output_area=0}
-    for owner,piece in ipairs(pieces) do for _,face in ipairs(piece.faces) do
-        if not face.nodraw then
-            stats.input_faces=stats.input_faces+1 stats.input_area=stats.input_area+area(face.points)
-            local fragments={face.points}
-            local low,high=Vector(math.huge,math.huge,math.huge),Vector(-math.huge,-math.huge,-math.huge)
-            for _,p in ipairs(face.points) do
-                low.x=math.min(low.x,p.x) low.y=math.min(low.y,p.y) low.z=math.min(low.z,p.z)
-                high.x=math.max(high.x,p.x) high.y=math.max(high.y,p.y) high.z=math.max(high.z,p.z)
-            end
-            for other,neighbor in ipairs(pieces) do
-                checkpoint()
-                if other~=owner and low.x<=neighbor.high.x+EPS and high.x>=neighbor.low.x-EPS and
-                    low.y<=neighbor.high.y+EPS and high.y>=neighbor.low.y-EPS and
-                    low.z<=neighbor.high.z+EPS and high.z>=neighbor.low.z-EPS then
-                    local overlaps=true
-                    for _,plane in ipairs(neighbor.planes) do
-                        local minimum,maximum=math.huge,-math.huge
-                        for _,p in ipairs(face.points) do
-                            local distance=plane.normal:Dot(p)-plane.d
-                            minimum=math.min(minimum,distance) maximum=math.max(maximum,distance)
-                        end
-                        -- Preserve same-facing exterior boundaries once, using
-                        -- piece order to resolve overlapping source brushes.
-                        -- Opposite-facing coplanar seams are always buried.
-                        if minimum>EPS or (math.abs(minimum)<=EPS and math.abs(maximum)<=EPS and
-                            plane.normal:Dot(face.normal)>0 and other>owner) then overlaps=false break end
-                    end
-                    if overlaps then
-                        local nextFragments={}
-                        for _,polygon in ipairs(fragments) do
-                            local remaining=polygon
-                            for _,plane in ipairs(neighbor.planes) do
-                                if #remaining<3 then break end
-                                local minimum,maximum=math.huge,-math.huge
-                                for _,p in ipairs(remaining) do
-                                    local distance=plane.normal:Dot(p)-plane.d
-                                    minimum=math.min(minimum,distance) maximum=math.max(maximum,distance)
-                                end
-                                if minimum>EPS then nextFragments[#nextFragments+1]=remaining remaining={} break end
-                                if maximum>EPS then
-                                    local outside=clipPolygon(remaining,plane.normal,plane.d,false)
-                                    if #outside>=3 and area(outside)>0.00001 then nextFragments[#nextFragments+1]=outside end
-                                    remaining=clipPolygon(remaining,plane.normal,plane.d,true)
-                                end
-                            end
-                            -- The remainder is covered by the neighboring solid.
-                        end
-                        fragments=nextFragments
-                        if #fragments==0 then break end
-                    end
-                end
-            end
-            if #fragments==0 then stats.buried_faces=stats.buried_faces+1 end
-            for _,polygon in ipairs(fragments) do
-                if #polygon>=3 and area(polygon)>0.00001 then
-                    result[#result+1]={points=polygon,normal=face.normal,d=face.d,mat=face.mat,uv=face.uv,origin_face=face.origin_face or face}
-                    stats.output_area=stats.output_area+area(polygon)
-                end
+    local count=#pieces
+    local neighbors={}
+    for i=1,count do neighbors[i]={} end
+    local order={}
+    for i=1,count do order[i]=i end
+    table.sort(order,function(a,b) return pieces[a].low.x<pieces[b].low.x end)
+    for oi=1,count-1 do
+        local i=order[oi]
+        local a=pieces[i]
+        local limit=a.high.x+EPS
+        for oj=oi+1,count do
+            local j=order[oj]
+            local b=pieces[j]
+            if b.low.x>limit then break end
+            if a.low.y<=b.high.y+EPS and b.low.y<=a.high.y+EPS and
+                a.low.z<=b.high.z+EPS and b.low.z<=a.high.z+EPS then
+                neighbors[i][#neighbors[i]+1]=j
+                neighbors[j][#neighbors[j]+1]=i
             end
         end
-    end end
+        checkpoint()
+    end
+    for i=1,count do if #neighbors[i]>1 then table.sort(neighbors[i]) end end
+    for owner,piece in ipairs(pieces) do
+        local nearby=neighbors[owner]
+        for _,face in ipairs(piece.faces) do
+            if not face.nodraw then
+                stats.input_faces=stats.input_faces+1 stats.input_area=stats.input_area+area(face.points)
+                local fragments={face.points}
+                local low,high=Vector(math.huge,math.huge,math.huge),Vector(-math.huge,-math.huge,-math.huge)
+                for _,p in ipairs(face.points) do
+                    low.x=math.min(low.x,p.x) low.y=math.min(low.y,p.y) low.z=math.min(low.z,p.z)
+                    high.x=math.max(high.x,p.x) high.y=math.max(high.y,p.y) high.z=math.max(high.z,p.z)
+                end
+                for _,other in ipairs(nearby) do
+                    local neighbor=pieces[other]
+                    if low.x<=neighbor.high.x+EPS and high.x>=neighbor.low.x-EPS and
+                        low.y<=neighbor.high.y+EPS and high.y>=neighbor.low.y-EPS and
+                        low.z<=neighbor.high.z+EPS and high.z>=neighbor.low.z-EPS then
+                        local overlaps=true
+                        for _,plane in ipairs(neighbor.planes) do
+                            local minimum,maximum=math.huge,-math.huge
+                            for _,p in ipairs(face.points) do
+                                local distance=plane.normal:Dot(p)-plane.d
+                                minimum=math.min(minimum,distance) maximum=math.max(maximum,distance)
+                            end
+                            -- Preserve same-facing exterior boundaries once, using
+                            -- piece order to resolve overlapping source brushes.
+                            -- Opposite-facing coplanar seams are always buried.
+                            if minimum>EPS or (math.abs(minimum)<=EPS and math.abs(maximum)<=EPS and
+                                plane.normal:Dot(face.normal)>0 and other>owner) then overlaps=false break end
+                        end
+                        if overlaps then
+                            local nextFragments={}
+                            for _,polygon in ipairs(fragments) do
+                                local remaining=polygon
+                                for _,plane in ipairs(neighbor.planes) do
+                                    if #remaining<3 then break end
+                                    local minimum,maximum=math.huge,-math.huge
+                                    for _,p in ipairs(remaining) do
+                                        local distance=plane.normal:Dot(p)-plane.d
+                                        minimum=math.min(minimum,distance) maximum=math.max(maximum,distance)
+                                    end
+                                    if minimum>EPS then nextFragments[#nextFragments+1]=remaining remaining={} break end
+                                    if maximum>EPS then
+                                        local outside=clipPolygon(remaining,plane.normal,plane.d,false)
+                                        if #outside>=3 and area(outside)>0.00001 then nextFragments[#nextFragments+1]=outside end
+                                        remaining=clipPolygon(remaining,plane.normal,plane.d,true)
+                                    end
+                                end
+                                -- The remainder is covered by the neighboring solid.
+                            end
+                            fragments=nextFragments
+                            checkpoint()
+                            if #fragments==0 then break end
+                        end
+                    end
+                end
+                if #fragments==0 then stats.buried_faces=stats.buried_faces+1 end
+                for _,polygon in ipairs(fragments) do
+                    if #polygon>=3 and area(polygon)>0.00001 then
+                        result[#result+1]={points=polygon,normal=face.normal,d=face.d,mat=face.mat,uv=face.uv,origin_face=face.origin_face or face}
+                        stats.output_area=stats.output_area+area(polygon)
+                    end
+                end
+                checkpoint()
+            end
+        end
+    end
     stats.output_faces=#result
     return result,stats
 end

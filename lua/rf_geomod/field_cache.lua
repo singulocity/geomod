@@ -102,8 +102,8 @@ function C.PreparePhysics(triangles,pool,checkpoint)
     pool=pool or {}
     local vertices={} local low,high=Vector(math.huge,math.huge,math.huge),Vector(-math.huge,-math.huge,-math.huge)
     local n=0
+    local snapped={}
     for _,t in ipairs(triangles) do
-        local snapped={}
         for i=1,3 do
             local v=pool[n+i] or {pos=Vector()} pool[n+i]=v
             local p=t[i]

@@ -11,14 +11,24 @@ local axes={'x','y','z'}
 -- constructed surface; native physics/GPU uploads remain atomic.
 function V.NewJob(fn,clock)
     local job={clock=clock or SysTime,cpu=0,steps=0,max_step=0,paused=0}
+    local stride=clock and 1 or 16
+    local checks=0
     function job:Time() return self.clock()-self.paused end
-    function job:Checkpoint()
-        if self.clock()<self.deadline then return end
+    function job:Checkpoint(reserve)
+        -- Native uploads cannot yield. Leave room for one call or start it
+        -- on the next slice. Resume directly even on a very small budget.
+        if not reserve then
+            checks=checks+1
+            if checks<stride then return end
+            checks=0
+        end
+        if self.clock()+(reserve or 0)<self.deadline then return end
+        checks=0
         local at=self.clock()
         coroutine.yield()
         self.paused=self.paused+self.clock()-at
     end
-    job.thread=coroutine.create(function() job.result=fn(job,function() job:Checkpoint() end) end)
+    job.thread=coroutine.create(function() job.result=fn(job,function(reserve) job:Checkpoint(reserve) end) end)
     return job
 end
 function V.Step(job,budget)

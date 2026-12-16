@@ -4,6 +4,7 @@ if SERVER then
     AddCSLuaFile('rf_geomod/effect_profiles.lua')
     AddCSLuaFile('rf_geomod/decals.lua')
     AddCSLuaFile('rf_geomod/effects_client.lua')
+    AddCSLuaFile('rf_geomod/frame_profile.lua')
 end
 include('rf_geomod/physgun.lua')
 include('rf_geomod/effect_profiles.lua')
@@ -76,4 +77,5 @@ else
         surface.PlaySound('buttons/button10.wav')
     end)
     include('rf_geomod/effects_client.lua')
+    include('rf_geomod/frame_profile.lua')
 end

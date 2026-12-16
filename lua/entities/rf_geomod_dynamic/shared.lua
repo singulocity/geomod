@@ -214,7 +214,7 @@ function ENT:BuildPhysics(pieces,checkpoint,hulls)
         if not hulls then return false,failure end
         pieces=mergedPieces
     end
-    if checkpoint then checkpoint() end
+    if checkpoint then checkpoint(.001) end
     if SERVER and self:IsPlayerHolding() then return false,'held' end
     local dynamic=self:IsDynamicWall()
     -- Rebuilding a moving wall must not stop or teleport it.

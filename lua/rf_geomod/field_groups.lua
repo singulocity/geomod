@@ -34,14 +34,15 @@ function M.Build(pieces,spacing,options)
                 for _,axis in ipairs({'x','y','z'}) do
                     local projection=math.abs(face.normal[axis])
                     while projection*grid[axis]>=width-1e-5 and grid[axis]>4 do grid[axis]=grid[axis]/2 end
-                    assert(projection*grid[axis]<width-1e-5,'Source needs sampling finer than the supported minimum')
+                    -- Exact faces need no interior sample at the four-unit floor.
+                    assert(projection*grid[axis]<=width+1e-5,'Source needs sampling finer than the supported minimum')
                 end
             end
         end end
         if options and options.axis_adaptive then selected=grid
         elseif not options or options.adaptive~=false then
             while minimum<=selected+1e-5 and selected>4 do selected=selected/2 end
-            assert(minimum>selected+1e-5,'Source feature needs sampling finer than the supported 4-unit minimum')
+            assert(minimum>=selected-1e-5,'Source feature needs sampling finer than the supported 4-unit minimum')
         end
         -- One spacing per contact group keeps touching brushes on the same
         -- lattice. Disconnected bulk groups retain their coarser setting.

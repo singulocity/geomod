@@ -149,7 +149,7 @@ local function register(ent)
     if not IsValid(ent) then return end
     if ent:GetMoveType()~=MOVETYPE_VPHYSICS and not ent:IsVehicle() then return end
     local class=ent:GetClass()
-    if class=='rf_geomod_dynamic' or class=='rf_geomod_debris' or class=='prop_ragdoll' then return end
+    if class=='rf_geomod_field_chunk' or class=='rf_geomod_dynamic' or class=='rf_geomod_debris' or class=='prop_ragdoll' then return end
     if not IsValid(ent:GetPhysicsObject()) then return end
     if ent.GeoModImpactCallback then
         ent:RemoveCallback('PhysicsCollide',ent.GeoModImpactCallback)

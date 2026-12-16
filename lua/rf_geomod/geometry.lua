@@ -590,6 +590,33 @@ function G.Islands(pieces,contacts,checkpoint)
         return i
     end
     table.sort(order,function(a,b) return pieces[a].low.x<pieces[b].low.x end)
+    -- Pass 1: union already-cached touching pairs before running exact contact
+    -- tests. New fragments then only test once against each surviving island.
+    if contacts then
+        for oi=1,count-1 do
+            local i=order[oi]
+            local a=pieces[i]
+            local limit=a.high.x+CONTACT
+            local rowA=contacts[a]
+            for oj=oi+1,count do
+                local j=order[oj]
+                local b=pieces[j]
+                if b.low.x>limit then break end
+                local cached=rowA and rowA[b]
+                if cached==nil then
+                    local rowB=contacts[b]
+                    cached=rowB and rowB[a]
+                end
+                if cached then
+                    local ri,rj=find(i),find(j)
+                    if ri~=rj then
+                        if ri<rj then parent[rj]=ri else parent[ri]=rj end
+                    end
+                end
+            end
+            if checkpoint and oi%16==0 then checkpoint() end
+        end
+    end
     for oi=1,count-1 do
         local i=order[oi]
         local a=pieces[i]
@@ -598,21 +625,28 @@ function G.Islands(pieces,contacts,checkpoint)
             local j=order[oj]
             local b=pieces[j]
             if b.low.x>limit then break end
-            local ri,rj=find(i),find(j)
-            if ri~=rj then
-                local first,second=a,b
-                if i>j then first,second=b,a end
-                local row=contacts and contacts[first]
-                if contacts and not row then
-                    row=setmetatable({},{__mode='k'}) contacts[first]=row
-                end
-                local adjacent=row and row[second]
-                if adjacent==nil then
-                    adjacent=connected(first,second)
-                    if row then row[second]=adjacent end
-                end
-                if adjacent then
-                    if ri<rj then parent[rj]=ri else parent[ri]=rj end
+            if a.low.y<=b.high.y+CONTACT and b.low.y<=a.high.y+CONTACT and
+                a.low.z<=b.high.z+CONTACT and b.low.z<=a.high.z+CONTACT then
+                local ri,rj=find(i),find(j)
+                if ri~=rj then
+                    local first,second=a,b
+                    if i>j then first,second=b,a end
+                    local row=contacts and contacts[first]
+                    local adjacent=row and row[second]
+                    if adjacent==nil and contacts then
+                        local otherRow=contacts[second]
+                        adjacent=otherRow and otherRow[first]
+                    end
+                    if adjacent==nil then
+                        if contacts and not row then
+                            row=setmetatable({},{__mode='k'}) contacts[first]=row
+                        end
+                        adjacent=connected(first,second)
+                        if row then row[second]=adjacent end
+                    end
+                    if adjacent then
+                        if ri<rj then parent[rj]=ri else parent[ri]=rj end
+                    end
                 end
             end
             if checkpoint and oj%16==0 then checkpoint() end

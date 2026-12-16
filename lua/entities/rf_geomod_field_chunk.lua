@@ -8,6 +8,7 @@ ENT.RenderGroup=RENDERGROUP_OPAQUE
 function ENT:Initialize()
     self:SetModel('models/hunter/blocks/cube025x025x025.mdl')
     self:SetMoveType(MOVETYPE_NONE) self:SetSolid(SOLID_NONE) self:DrawShadow(false)
+    if CLIENT then self:SetNoDraw(true) end
     if SERVER then self:SetHealth(1000000) self:SetSaveValue('m_takedamage',2) self.DoNotDuplicate=true end
 end
 function ENT:UpdateTransmitState() return TRANSMIT_ALWAYS end

@@ -50,6 +50,16 @@ function R.Prepare(wall,ent,triangles,checkpoint,cpuOnly)
         end end
         neighbors[face]=result return result
     end
+    local function toLocal(p,meta)
+        local ang=meta.ang
+        if ang.p==0 and ang.y==0 and ang.r==0 then return p-meta.pos end
+        return WorldToLocal(p,angle_zero,meta.pos,ang)
+    end
+    local function toWorld(p,meta)
+        local ang=meta.ang
+        if ang.p==0 and ang.y==0 and ang.r==0 then return p+meta.pos end
+        return LocalToWorld(p,angle_zero,meta.pos,ang)
+    end
     local function output(t,points,meta,lm,atlas)
         local id=t.mat+1
         local kind=lm and 'baked' or 'sampled'
@@ -62,7 +72,7 @@ function R.Prepare(wall,ent,triangles,checkpoint,cpuOnly)
         end
         result.vertices[id]=result.vertices[id] or {}
         local function vertex(p)
-            local world=meta and LocalToWorld(p,angle_zero,meta.pos,meta.ang) or p
+            local world=meta and toWorld(p,meta) or p
             local u,v=V.UV(t,world,wall.CutRepeat)
             local color=color_white
             if not lm then
@@ -85,6 +95,36 @@ function R.Prepare(wall,ent,triangles,checkpoint,cpuOnly)
         for i=2,#points-1 do vertex(points[1]) vertex(points[i+1]) vertex(points[i]) end
     end
     local scorchGroups={}
+    local scorchCuts=wall.FieldScorchCuts or wall.Cuts
+    if scorchCuts and #scorchCuts>0 and #triangles>0 then
+        local lx,ly,lz=math.huge,math.huge,math.huge
+        local hx,hy,hz=-math.huge,-math.huge,-math.huge
+        for _,t in ipairs(triangles) do
+            if t.mat~=1 then
+                for i=1,3 do
+                    local p=t[i]
+                    if p.x<lx then lx=p.x end if p.x>hx then hx=p.x end
+                    if p.y<ly then ly=p.y end if p.y>hy then hy=p.y end
+                    if p.z<lz then lz=p.z end if p.z>hz then hz=p.z end
+                end
+            end
+        end
+        if lx<=hx then
+            local localCuts={}
+            for _,cut in ipairs(scorchCuts) do
+                local origin=cut.scorch_origin or cut.center
+                local reach=cut.radius*2.9
+                if origin.x+reach>=lx and origin.x-reach<=hx and
+                    origin.y+reach>=ly and origin.y-reach<=hy and
+                    origin.z+reach>=lz and origin.z-reach<=hz then
+                    localCuts[#localCuts+1]=cut
+                end
+            end
+            scorchCuts=localCuts
+        else
+            scorchCuts=nil
+        end
+    end
     for ti,t in ipairs(triangles) do
         wall.FieldProgress.triangle=ti wall.FieldProgress.total=#triangles
         local face=t.face
@@ -92,8 +132,7 @@ function R.Prepare(wall,ent,triangles,checkpoint,cpuOnly)
             local meta=face and face.source_meta
             local atlas=meta and G.ReadLightmaps(meta.model)
             if meta and atlas and face.uv then
-                local points={}
-                for i=1,3 do points[i]=WorldToLocal(t[i],angle_zero,meta.pos,meta.ang) end
+                local points={toLocal(t[1],meta),toLocal(t[2],meta),toLocal(t[3],meta)}
                 local proxy={points=points,normal=meta.normal,mat=t.mat,uv=face.uv}
                 for _,fragment in ipairs(G.LightmapFragments(proxy,atlas)) do
                     if fragment.lightmap then
@@ -101,7 +140,7 @@ function R.Prepare(wall,ent,triangles,checkpoint,cpuOnly)
                     else
                         local pending={}
                         local world={}
-                        for _,p in ipairs(fragment.points) do world[#world+1]=LocalToWorld(p,angle_zero,meta.pos,meta.ang) end
+                        for _,p in ipairs(fragment.points) do world[#world+1]=toWorld(p,meta) end
                         pending[1]=world
                         for _,neighbor in ipairs(lightmapNeighbors(face)) do
                             if #pending==0 then break end
@@ -110,13 +149,13 @@ function R.Prepare(wall,ent,triangles,checkpoint,cpuOnly)
                                 local remaining={}
                                 for _,polygon in ipairs(pending) do
                                     local localPoints={}
-                                    for _,p in ipairs(polygon) do localPoints[#localPoints+1]=WorldToLocal(p,angle_zero,neighbor.pos,neighbor.ang) end
+                                    for _,p in ipairs(polygon) do localPoints[#localPoints+1]=toLocal(p,neighbor) end
                                     local patch={points=localPoints,normal=neighbor.normal,mat=t.mat,uv=face.uv}
                                     for _,part in ipairs(G.LightmapFragments(patch,adjacent)) do
                                         if part.lightmap then output(t,part.points,neighbor,part.lightmap,adjacent)
                                         else
                                             local uncovered={}
-                                            for _,p in ipairs(part.points) do uncovered[#uncovered+1]=LocalToWorld(p,angle_zero,neighbor.pos,neighbor.ang) end
+                                            for _,p in ipairs(part.points) do uncovered[#uncovered+1]=toWorld(p,neighbor) end
                                             remaining[#remaining+1]=uncovered
                                         end
                                     end
@@ -128,9 +167,9 @@ function R.Prepare(wall,ent,triangles,checkpoint,cpuOnly)
                     end
                 end
             else output(t,{t[1],t[2],t[3]}) end
-            if t.mat~=1 then
+            if t.mat~=1 and scorchCuts and #scorchCuts>0 then
                 local n=t.normal local d=n:Dot(t[1])
-                local passes,basis=G.ScorchPasses(wall.Cuts,n,d,face)
+                local passes,basis=G.ScorchPasses(scorchCuts,n,d,face)
                 if basis then
                     local key=string.format('%.3f:%.3f:%.3f:%.2f',n.x,n.y,n.z,d)
                     if face then
@@ -153,8 +192,6 @@ function R.Prepare(wall,ent,triangles,checkpoint,cpuOnly)
         if #group.vertices>0 then
             if not cpuOnly then
                 group.mesh=gpu(group.vertices,group.material,group.baked) result.owned[#result.owned+1]=group.mesh
-                checkpoint()
-                group.projectedMesh=gpu(group.vertices,group.projectedMaterial,false,true) result.owned[#result.owned+1]=group.projectedMesh
             end
             result.batches[#result.batches+1]=group checkpoint()
         end
@@ -178,23 +215,24 @@ function R.Restore(wall,ent,batches,checkpoint)
             if i%128==0 then checkpoint() end
         end
         b.mesh=gpu(b.vertices,b.material,b.baked) result.owned[#result.owned+1]=b.mesh checkpoint()
-        b.projectedMesh=gpu(b.vertices,b.projectedMaterial,false,true) result.owned[#result.owned+1]=b.projectedMesh checkpoint()
         result.batches[#result.batches+1]=b
     end
     return result
 end
-function R.Clear(ent)
-    G.FieldRenderRevision=(G.FieldRenderRevision or 0)+1
+function R.Clear(ent,deferRevision)
+    if not deferRevision then G.FieldRenderRevision=(G.FieldRenderRevision or 0)+1 end
     for _,m in ipairs(ent.FieldRenderBundle and ent.FieldRenderBundle.owned or {}) do m:Destroy() end
     if ent.FieldPreparingBundle~=ent.FieldRenderBundle then
         for _,m in ipairs(ent.FieldPreparingBundle and ent.FieldPreparingBundle.owned or {}) do m:Destroy() end
     end
     ent.FieldRenderBundle=nil ent.FieldPreparingBundle=nil ent.FieldVertices=nil
+    if IsValid(ent) then ent:SetNoDraw(true) end
 end
-function R.Commit(wall,ent,bundle)
-    G.FieldRenderRevision=(G.FieldRenderRevision or 0)+1
+function R.Commit(wall,ent,bundle,deferRevision)
     ent.FieldPreparingBundle=nil
-    R.Clear(ent) ent.FieldRenderBundle=bundle ent.FieldVertices=bundle.vertices
+    R.Clear(ent,true) ent.FieldRenderBundle=bundle ent.FieldVertices=bundle.vertices
+    if IsValid(ent) then ent:SetNoDraw(#bundle.batches==0) end
+    if not deferRevision then G.FieldRenderRevision=(G.FieldRenderRevision or 0)+1 end
 end
 function R.Draw(ent)
     local wall=ent.GeoModProxy
@@ -203,28 +241,47 @@ function R.Draw(ent)
     -- published chunks before that handoff puts two surfaces at the same depth.
     if not state or not state.initialReady then return end
     local bundle=ent.FieldRenderBundle if not bundle then return end
+    local probe=G.FrameProbe
+    local at=probe and SysTime()
     ent.FieldVisibleFrame=FrameNumber()
     for _,b in ipairs(bundle.batches) do
         render.SetMaterial(b.material)
         if b.baked then render.SetLightmapTexture(b.atlas.texture) end
         b.mesh:Draw()
     end
-    G.DrawScorches(wall,bundle.scorches)
+    if #bundle.scorches>0 then G.DrawScorches(wall,bundle.scorches) end
+    if probe then probe.draw=probe.draw+(SysTime()-at)*1000 end
 end
 -- One projected-light pass for the visible field, rather than restarting the
 -- engine flashlight pass separately for every material of every chunk.
 hook.Add('PostDrawOpaqueRenderables','rf_geomod_field_flashlights',function(depth,_,sky3d)
     if depth or sky3d then return end
+    local missing
     render.RenderFlashlights(function()
         local frame=FrameNumber()
         for wall in pairs(G.Static and G.Static.states or {}) do
             for _,ent in pairs(IsValid(wall) and wall.FieldChunks or {}) do
                 if IsValid(ent) and ent.FieldVisibleFrame==frame and ent.FieldRenderBundle then
-                    for _,b in ipairs(ent.FieldRenderBundle.batches) do
-                        render.SetMaterial(b.projectedMaterial) b.projectedMesh:Draw()
+                    local bundle=ent.FieldRenderBundle
+                    for _,b in ipairs(bundle.batches) do
+                        if b.projectedMesh then
+                            render.SetMaterial(b.projectedMaterial) b.projectedMesh:Draw()
+                        elseif b.vertices and #b.vertices>0 then
+                            missing=missing or {}
+                            missing[#missing+1]={bundle=bundle,batch=b}
+                        end
                     end
                 end
             end
         end
     end)
+    if missing then
+        for _,item in ipairs(missing) do
+            local b=item.batch
+            if not b.projectedMesh then
+                b.projectedMesh=gpu(b.vertices,b.projectedMaterial,false,true)
+                item.bundle.owned[#item.bundle.owned+1]=b.projectedMesh
+            end
+        end
+    end
 end)

@@ -689,7 +689,11 @@ function ENT:OnTakeDamage(info)
     -- Retail robot missiles keep their crater size independently of scaled AI
     -- health damage (Tank Bot deals 6.25 on Normal, below the ordinary gate).
     local crater = IsValid(inflictor) and inflictor.RFGeoModCraterRadius or 0
-    if info:GetDamage()<10 and crater<=0 then self.LastDamageResult='below_damage_threshold' return end
+    if info:GetDamage()<10 and crater<=0 then
+        self.LastDamageResult='below_damage_threshold'
+        G.LogBlast(self.LastDamageResult,self,info:GetDamagePosition(),inflictor,'damage='..info:GetDamage())
+        return
+    end
     local position = info:GetDamagePosition()
     if position:LengthSqr() == 0 and IsValid(inflictor) then position=inflictor:GetPos() end
     local radius = crater>0 and crater or G.BlastRadius(info:GetDamage())
@@ -704,7 +708,9 @@ function ENT:OnTakeDamage(info)
             if magnitude and magnitude>0 then radius=G.BlastRadius(magnitude) end
         end
     end
-    if self:QueueCarve(self:WorldToLocal(position),nil,radius,nil,function(accepted)
+    local source=tostring(inflictor)
+    if self:QueueCarve(self:WorldToLocal(position),nil,radius,nil,function(accepted,reason)
+        if not accepted then G.LogBlast(reason or 'rejected',self,position,source,'radius='..radius) end
         if IsValid(self) then
             if accepted then self.BlastDamageEvents=(self.BlastDamageEvents or 0)+1 end
             self.LastDamageResult=self.LastCutResult or 'rejected'

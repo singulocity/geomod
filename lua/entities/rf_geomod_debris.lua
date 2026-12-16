@@ -91,7 +91,7 @@ if SERVER then
         self:CheckEntityContact(self.RFPreviousPosition or pos,pos,phys:GetVelocity())
         self.RFPreviousPosition=pos
         if phys:IsAsleep() then self:BeginFade() end
-        self:NextThink(now+0.03) return true
+        self:NextThink(now+(self.RFCanHurt and 0.03 or 0.12)) return true
     end
     function ENT:OnRemove() end
     hook.Add('PhysgunPickup','rf_geomod_debris',function(_,e) if e:GetClass()=='rf_geomod_debris' then return false end end)
@@ -104,16 +104,20 @@ end
 local faces={{1,7,3},{1,5,7},{1,3,4},{1,4,2},{1,2,6},{1,6,5},
              {8,2,4},{8,6,2},{8,7,5},{8,5,6},{8,4,3},{8,3,7}}
 local materials={}
+local opaqueMaterials={}
 local lightNormals={Vector(1,0,0),Vector(-1,0,0),Vector(0,-1,0),Vector(0,1,0),Vector(0,0,1),Vector(0,0,-1)}
-local function rockMaterial(path)
-    if materials[path] then return materials[path] end
+local rockTransform
+local function rockMaterial(path,opaque)
+    local cache=opaque and opaqueMaterials or materials
+    if cache[path] then return cache[path] end
     local original=RFGeoMod.EffectMaterial(path)
     local texture=original and original:GetTexture('$basetexture')
     local name=texture and texture:GetName() or 'concrete/concretewall036a'
-    local mat=CreateMaterial('rf_geomod_rock_'..util.CRC(path),'VertexLitGeneric',{
-        ['$basetexture']=name,['$model']='1',['$vertexcolor']='1',['$vertexalpha']='1',
-        ['$translucent']='1',['$nocull']='0'})
-    materials[path]=mat return mat
+    local params={['$basetexture']=name,['$model']='1',['$vertexcolor']='1',['$nocull']='0'}
+    if not opaque then params['$vertexalpha']='1' params['$translucent']='1' end
+    local prefix=opaque and 'rf_geomod_rock_opaque_' or 'rf_geomod_rock_'
+    local mat=CreateMaterial(prefix..util.CRC(path),'VertexLitGeneric',params)
+    cache[path]=mat return mat
 end
 
 function ENT:BuildRockMesh()
@@ -173,23 +177,34 @@ function ENT:DrawTranslucent()
     if not self.RFMesh then return end
     local alpha=self:GetRockOpacity()
     if alpha<=0 then return end
-    local transform=Matrix() transform:SetTranslation(self:GetPos()) transform:SetAngles(self:GetAngles())
-    -- IMesh does not inherit model blend modulation. Drive the actual shader
-    -- alpha; render.SetBlend alone leaves these rocks opaque until removal.
-    local material=self:GetRockRenderMaterial()
-    material:SetFloat('$alpha',alpha)
+    local pos=self:GetPos()
+    rockTransform=rockTransform or Matrix()
+    rockTransform:SetTranslation(pos) rockTransform:SetAngles(self:GetAngles())
     -- IMesh otherwise inherits the last model's lightbox (sometimes black
     -- after a prop or NPC is removed). Sample lighting at this fragment.
-    if not self.RFLightAt or CurTime()>=self.RFLightAt then
-        self.RFLights={}
-        for i,normal in ipairs(lightNormals) do self.RFLights[i]=render.ComputeLighting(self:GetPos(),normal) end
-        self.RFLightAt=CurTime()+0.1
+    if not self.RFLights or (CurTime()>=self.RFLightAt and pos:DistToSqr(self.RFLightPos)>64) then
+        local lights=self.RFLights or {}
+        for i=1,6 do lights[i]=render.ComputeLighting(pos,lightNormals[i]) end
+        self.RFLights=lights
+        self.RFLightPos=pos
+        self.RFLightAt=CurTime()+0.2
     end
-    for i,light in ipairs(self.RFLights) do render.SetModelLighting(i-1,light.x,light.y,light.z) end
-    render.SetMaterial(material)
-    self:DrawRockMesh(transform)
+    for i=1,6 do local light=self.RFLights[i] render.SetModelLighting(i-1,light.x,light.y,light.z) end
+    if alpha>=0.99 then
+        render.SetMaterial(rockMaterial(self:GetRockMaterial(),true))
+        cam.PushModelMatrix(rockTransform)
+        self.RFMesh:Draw()
+        cam.PopModelMatrix()
+    else
+        -- IMesh does not inherit model blend modulation. Drive the actual shader
+        -- alpha; render.SetBlend alone leaves these rocks opaque until removal.
+        local material=self:GetRockRenderMaterial()
+        material:SetFloat('$alpha',alpha)
+        render.SetMaterial(material)
+        self:DrawRockMesh(rockTransform)
+        material:SetFloat('$alpha',1)
+    end
     render.ResetModelLighting(1,1,1)
-    material:SetFloat('$alpha',1)
 end
 
 function ENT:OnRemove()

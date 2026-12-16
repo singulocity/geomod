@@ -49,8 +49,28 @@ language.Add("tool.rf_geomod_cut.name", "GeoMod Cut")
 language.Add("tool.rf_geomod_cut.desc", "Carve a crater into a GeoMod wall")
 language.Add("tool.rf_geomod_cut.left", "Cut the highlighted volume")
 
-local previewFaces
+local previewEdges
 local previewColor = Color(90, 225, 255)
+local function buildPreviewEdges()
+    local edges, seen = {}, {}
+    local function key(p)
+        return math.Round(p.x * 1000) .. ':' .. math.Round(p.y * 1000) .. ':' .. math.Round(p.z * 1000)
+    end
+    for _, face in ipairs(RFGeoMod.ContactCutPreview()) do
+        local pts = face.points
+        local n = #pts
+        for i = 1, n do
+            local a, b = pts[i], pts[i % n + 1]
+            local ka, kb = key(a), key(b)
+            local ek = ka < kb and (ka .. '|' .. kb) or (kb .. '|' .. ka)
+            if not seen[ek] then
+                seen[ek] = true
+                edges[#edges + 1] = {a, b}
+            end
+        end
+    end
+    return edges
+end
 hook.Add("PostDrawTranslucentRenderables", "rf_geomod_cut_ghost", function(depth, sky)
     if depth or sky then return end
     local ply = LocalPlayer()
@@ -63,16 +83,17 @@ hook.Add("PostDrawTranslucentRenderables", "rf_geomod_cut_ghost", function(depth
     local dynamic = wall:GetClass() == "rf_geomod_dynamic"
     local point = dynamic and wall:WorldToLocal(trace.HitPos) or trace.HitPos
     local cut = RFGeoMod.ContactCut(point, GetConVar("rf_geomod_cut_radius"):GetFloat())
-    previewFaces = previewFaces or RFGeoMod.ContactCutPreview()
-    for _, face in ipairs(previewFaces) do
-        local points = {}
-        for i, vertex in ipairs(face.points) do
-            local pos = cut.center + vertex * cut.radius
-            points[i] = dynamic and wall:LocalToWorld(pos) or pos
+    local center, radius = cut.center, cut.radius
+    previewEdges = previewEdges or buildPreviewEdges()
+    for i = 1, #previewEdges do
+        local edge = previewEdges[i]
+        local a = center + edge[1] * radius
+        local b = center + edge[2] * radius
+        if dynamic then
+            a = wall:LocalToWorld(a)
+            b = wall:LocalToWorld(b)
         end
-        for i, pos in ipairs(points) do
-            render.DrawLine(pos, points[i % #points + 1], previewColor, false)
-        end
+        render.DrawLine(a, b, previewColor, false)
     end
 end)
 

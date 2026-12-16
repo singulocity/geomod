@@ -92,6 +92,8 @@ function G.EmitRockFragments(wall,position,normal,radius,removedVolume,checkpoin
     local other=normal:Cross(tangent)
     local faceIndex=1
     for i=1,count do
+        -- Give the hull traces and entity spawn room before starting a rock.
+        if checkpoint then checkpoint(.0003) end
         local size=2+(maxSize-2)*math.Rand(0,1)^3
         local sampleArea=area*(i-.5)/count
         while faces[faceIndex] and faces[faceIndex].area<sampleArea do faceIndex=faceIndex+1 end

@@ -171,7 +171,17 @@ function RFGeoMod.LightmapFragments(face,atlas)
         if math.abs(lm.normal:Dot(face.normal))>.9999 and math.abs(lm.normal:Dot(face.points[1])-lm.d)<.03 then
             if not lm.clipPlanes then
                 lm.clipPlanes={}
-                local center=Vector() for _,p in ipairs(lm.polygon) do center=center+p end center=center/#lm.polygon
+                local lx,ly,lz=math.huge,math.huge,math.huge
+                local hx,hy,hz=-math.huge,-math.huge,-math.huge
+                local center=Vector()
+                for _,p in ipairs(lm.polygon) do
+                    center=center+p
+                    if p.x<lx then lx=p.x end if p.x>hx then hx=p.x end
+                    if p.y<ly then ly=p.y end if p.y>hy then hy=p.y end
+                    if p.z<lz then lz=p.z end if p.z>hz then hz=p.z end
+                end
+                center=center/#lm.polygon
+                lm.lx,lm.ly,lm.lz,lm.hx,lm.hy,lm.hz=lx-.05,ly-.05,lz-.05,hx+.05,hy+.05,hz+.05
                 for i,a in ipairs(lm.polygon) do
                     local b=lm.polygon[i%#lm.polygon+1]
                     local n=(b-a):Cross(lm.normal):GetNormalized() local d=n:Dot(a)
@@ -181,22 +191,33 @@ function RFGeoMod.LightmapFragments(face,atlas)
             end
             local remaining={}
             for _,polygon in ipairs(pending) do
-                local original=polygon
-                local overlap=polygon
-                for _,plane in ipairs(lm.clipPlanes) do
-                    overlap=splitPolygon(overlap,plane.n,plane.d)
-                    if #overlap<3 then break end
+                local plx,ply,plz=math.huge,math.huge,math.huge
+                local phx,phy,phz=-math.huge,-math.huge,-math.huge
+                for _,p in ipairs(polygon) do
+                    if p.x<plx then plx=p.x end if p.x>phx then phx=p.x end
+                    if p.y<ply then ply=p.y end if p.y>phy then phy=p.y end
+                    if p.z<plz then plz=p.z end if p.z>phz then phz=p.z end
                 end
-                if #overlap<3 then
-                    remaining[#remaining+1]=original
+                if phx<lm.lx or plx>lm.hx or phy<lm.ly or ply>lm.hy or phz<lm.lz or plz>lm.hz then
+                    remaining[#remaining+1]=polygon
                 else
+                    local original=polygon
+                    local overlap=polygon
                     for _,plane in ipairs(lm.clipPlanes) do
-                        local outside
-                        polygon,outside=splitPolygon(polygon,plane.n,plane.d)
-                        if #outside>=3 then remaining[#remaining+1]=outside end
-                        if #polygon<3 then break end
+                        overlap=splitPolygon(overlap,plane.n,plane.d)
+                        if #overlap<3 then break end
                     end
-                    fragments[#fragments+1]=fragment(overlap,lm)
+                    if #overlap<3 then
+                        remaining[#remaining+1]=original
+                    else
+                        for _,plane in ipairs(lm.clipPlanes) do
+                            local outside
+                            polygon,outside=splitPolygon(polygon,plane.n,plane.d)
+                            if #outside>=3 then remaining[#remaining+1]=outside end
+                            if #polygon<3 then break end
+                        end
+                        fragments[#fragments+1]=fragment(overlap,lm)
+                    end
                 end
             end
             pending=remaining

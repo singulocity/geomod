@@ -68,8 +68,10 @@ function V.Ray(volume,start,delta,sourceOnly)
     if #solid==0 then return end
     solid=union(solid)
     if not sourceOnly then for _,planes in ipairs(volume.queryCuts) do
-        local interval=clip(planes,start,delta,false)
-        if interval then removed[#removed+1]=interval end
+        if not misses(planes,sx,sy,sz,dx,dy,dz) then
+            local interval=clip(planes,start,delta,false)
+            if interval then removed[#removed+1]=interval end
+        end
     end end
     removed=union(removed)
     for _,source in ipairs(solid) do

@@ -42,8 +42,9 @@ local SNAP=16                   -- tile snapping and padding: rebuilds only when
 local BIAS=0.25                 -- lift above the receiving face against z-fighting
 local neutralTone=Vector(1,1,1)
 local BUILDS_PER_FRAME=4        -- nearest casters first; the rest build on later frames
-local MAX_ROCK_SHADOWS=24
-local ROCK_SHADOW_LEVELS=4
+local rockLimit=CreateClientConVar('rf_geomod_rock_shadows','8',true,false,
+    'Maximum simultaneous shadows from temporary GeoMod rocks.',0,24)
+local ROCK_SHADOW_LEVELS=2
 -- Like the engine: any model entity casts unless it disabled its shadow
 -- (DrawShadow(false) sets EF_NOSHADOW). These never cast on their own.
 local SKIP_CLASSES={viewmodel=true,gmod_hands=true,predicted_viewmodel=true,
@@ -169,7 +170,99 @@ local function drawVolumeShadows(draws,walls,shade)
     render.SetStencilCompareFunction(STENCIL_NOTEQUAL)
     cam.Start2D()
     surface.SetDrawColor(0,0,0,shade)
-    surface.DrawRect(0,0,ScrW(),ScrH())
+    if draws.left then
+        surface.DrawRect(draws.left,draws.top,draws.right-draws.left,draws.bottom-draws.top)
+    else
+        surface.DrawRect(0,0,ScrW(),ScrH())
+    end
+    cam.End2D()
+    render.SetStencilEnable(false)
+    render.ClearStencil()
+end
+
+-- Project a conservative box around the whole swept shadow. The extrema
+-- lie on the corners while the box is in front of the camera. Fall back
+-- to the full viewport if it crosses the eye plane.
+local function shadowRect(center,half,eye,forward,width,height)
+    local depth=(center-eye):Dot(forward)
+    local span=half:Length()
+    if depth < -span then return end
+    if depth<=span+1 then return 0,0,width,height end
+    local left,top,right,bottom=width,height,0,0
+    local p=Vector()
+    for i=-1,1,2 do for j=-1,1,2 do for k=-1,1,2 do
+        p.x=center.x+i*half.x p.y=center.y+j*half.y p.z=center.z+k*half.z
+        local screen=p:ToScreen()
+        left=math.min(left,screen.x) top=math.min(top,screen.y)
+        right=math.max(right,screen.x) bottom=math.max(bottom,screen.y)
+    end end end
+    if right<=left or bottom<=top then return end
+    return math.max(0,math.floor(left)-2),math.max(0,math.floor(top)-2),
+        math.min(width,math.ceil(right)+2),math.min(height,math.ceil(bottom)+2)
+end
+
+local function emitRockPrisms(positions,groups,matrix,localDirection,reach)
+    local near,far=localDirection*.15,localDirection*reach
+    for _,vertices in ipairs(groups) do
+        for i=1,#vertices-2,3 do
+            if vertices[i].normal:Dot(localDirection)<-.001 then
+                local pa,pb,pc=vertices[i].pos,vertices[i+1].pos,vertices[i+2].pos
+                local a,b,c=matrix*(pa+near),matrix*(pb+near),matrix*(pc+near)
+                local A,B,C=matrix*(pa+far),matrix*(pb+far),matrix*(pc+far)
+                local n=#positions
+                positions[n+1]=a  positions[n+2]=b  positions[n+3]=c
+                positions[n+4]=C  positions[n+5]=B  positions[n+6]=A
+                positions[n+7]=b  positions[n+8]=a  positions[n+9]=A
+                positions[n+10]=b positions[n+11]=A positions[n+12]=B
+                positions[n+13]=c positions[n+14]=b positions[n+15]=B
+                positions[n+16]=c positions[n+17]=B positions[n+18]=C
+                positions[n+19]=a positions[n+20]=c positions[n+21]=C
+                positions[n+22]=a positions[n+23]=C positions[n+24]=A
+            end
+        end
+    end
+end
+
+local function drawDynamicVolumeShadows(batch,shade)
+    local positions=batch.positions
+    local count=#positions
+    if count==0 then return end
+    render.ClearStencil()
+    render.SetStencilEnable(true)
+    render.SetStencilWriteMask(255)
+    render.SetStencilTestMask(255)
+    render.SetStencilReferenceValue(0)
+    render.SetStencilCompareFunction(STENCIL_ALWAYS)
+    render.SetStencilPassOperation(STENCIL_KEEP)
+    render.SetStencilFailOperation(STENCIL_KEEP)
+    render.OverrideColorWriteEnable(true,false)
+    render.OverrideAlphaWriteEnable(true,false)
+    render.OverrideDepthEnable(true,false)
+    render.SetMaterial(volumeMaterial)
+    local function drawFaces(cull,operation)
+        render.CullMode(cull)
+        render.SetStencilZFailOperation(operation)
+        mesh.Begin(MATERIAL_TRIANGLES,count/3)
+        for i=1,count do
+            mesh.Position(positions[i])
+            mesh.AdvanceVertex()
+        end
+        mesh.End()
+    end
+    drawFaces(MATERIAL_CULLMODE_CCW,STENCIL_INCR)
+    drawFaces(MATERIAL_CULLMODE_CW,STENCIL_DECR)
+    render.CullMode(MATERIAL_CULLMODE_CCW)
+    render.OverrideDepthEnable(false)
+    render.OverrideColorWriteEnable(false)
+    render.OverrideAlphaWriteEnable(false)
+    render.SetStencilCompareFunction(STENCIL_NOTEQUAL)
+    cam.Start2D()
+    surface.SetDrawColor(0,0,0,shade)
+    if batch.left then
+        surface.DrawRect(batch.left,batch.top,batch.right-batch.left,batch.bottom-batch.top)
+    else
+        surface.DrawRect(0,0,ScrW(),ScrH())
+    end
     cam.End2D()
     render.SetStencilEnable(false)
     render.ClearStencil()
@@ -194,6 +287,8 @@ local function drawGeoModShadows()
     end
     drawVolumeShadows(draws,walls,shade)
 
+    local limit=rockLimit:GetInt()
+    if limit==0 then return end
     local rocks,batches={},{}
     for _,ent in ipairs(ents.FindByClass('rf_geomod_debris')) do
         local dist=ent:GetPos():DistToSqr(eye)
@@ -202,24 +297,40 @@ local function drawGeoModShadows()
             if level>0 then rocks[#rocks+1]={ent=ent,dist=dist,level=level} end
         end
     end
+    if #rocks==0 then return end
     table.sort(rocks,function(a,b) return a.dist<b.dist end)
-    -- Combine similar opacities, so the number of stencil passes stays
-    -- bounded even when a large break spawns many rocks at once.
-    for i=1,math.min(#rocks,MAX_ROCK_SHADOWS) do
+    -- Combine tumbling rocks into one immediate mesh per opacity band so
+    -- spinning debris never allocates/destroys GPU Mesh objects per frame.
+    local forward,width,height=EyeAngles():Forward(),ScrW(),ScrH()
+    local count=0
+    for i=1,#rocks do
+        if count>=limit then break end
         local rock=rocks[i]
         local ent=rock.ent
-        local geometry=ent:GetRockShadowGeometry()
+        local radius=ent:GetRockRadius()*3.2
+        local sweep=direction*(reach*.5+radius)
+        local half=Vector(math.abs(sweep.x)+radius,math.abs(sweep.y)+radius,math.abs(sweep.z)+radius)
+        local l,t,r,b=shadowRect(ent:GetPos()+sweep,half,eye,forward,width,height)
+        local geometry=l and ent:GetRockShadowGeometry()
         if geometry then
-            local meshes=shadowVolume(ent,geometry,geometry.triangles,geometry.size,direction,reach)
-            if #meshes>0 then
-                local batch=batches[rock.level] or {}
-                batches[rock.level]=batch
-                batch[#batch+1]={meshes=meshes,matrix=ent:GetWorldTransformMatrix()}
+            local batch=batches[rock.level]
+            if not batch then batch={positions={}} batches[rock.level]=batch end
+            local localDirection=ent:WorldToLocal(ent:GetPos()+direction):GetNormalized()
+            local size=geometry.size
+            local depth=math.abs(localDirection.x)*size.x+math.abs(localDirection.y)*size.y+math.abs(localDirection.z)*size.z
+            local before=#batch.positions
+            emitRockPrisms(batch.positions,geometry.triangles,ent:GetWorldTransformMatrix(),localDirection,reach+depth)
+            if #batch.positions>before then
+                batch.left=math.min(batch.left or width,l) batch.top=math.min(batch.top or height,t)
+                batch.right=math.max(batch.right or 0,r) batch.bottom=math.max(batch.bottom or 0,b)
+                count=count+1
             end
         end
     end
     for level=1,ROCK_SHADOW_LEVELS do
-        if batches[level] then drawVolumeShadows(batches[level],{},shade*level/ROCK_SHADOW_LEVELS) end
+        if batches[level] and #batches[level].positions>0 then
+            drawDynamicVolumeShadows(batches[level],shade*level/ROCK_SHADOW_LEVELS)
+        end
     end
 end
 local supersample=CreateClientConVar('rf_geomod_shadows_supersample','1',true,false,'Anti-alias GeoMod shadow edges (2x2 supersampling).',0,1)
@@ -337,11 +448,11 @@ local function boxesOverlap(aLow,aHigh,bLow,bHigh)
 end
 
 -- Map chunks rarely change: index them in a coarse grid, refreshed when a
--- chunk is published or cleared (and every few seconds as a fallback for the
--- initial handoff), so each caster only tests the chunks near it. Movable walls are few
+-- chunk is published or cleared and at the initial handoff, so each caster
+-- only tests the chunks near it. Movable walls are few
 -- and are restamped every frame.
 local CELL_SIZE=256
-local index={time=-math.huge,grid={},count=0,revision=-1}
+local index={grid={},count=0,revision=-1}
 local function cellKey(x,y,z) return ((x+4096)*8192+(y+4096))*8192+(z+4096) end
 local function refreshIndex()
     local grid,count={},0
@@ -364,7 +475,7 @@ local function refreshIndex()
             end
         end
     end
-    index.grid,index.count,index.time,index.revision=grid,count,RealTime(),G.FieldRenderRevision or 0
+    index.grid,index.count,index.revision=grid,count,G.FieldRenderRevision or 0
 end
 
 local function movableReceivers()
@@ -427,16 +538,24 @@ function G.ShadowHasFootprintContact(ground,low,high)
     -- through a hole even while the prop rests on the remaining surface.
     -- Limit the fallback to the contact slab so a nearby ledge above the
     -- prop or well below it cannot reset the normal distance fade.
+    local lx,hx,ly,hy,lz,hz=low.x,high.x,low.y,high.y,low.z-4,low.z+2
     for _,triangle in ipairs(ground) do
-        local polygon=clip(triangle,'z',low.z+2,1,true)
-        if #polygon>=3 then polygon=clip(polygon,'z',low.z-4,-1,true) end
-        if #polygon>=3 then polygon=clip(polygon,'x',low.x,-1,true) end
-        if #polygon>=3 then polygon=clip(polygon,'x',high.x,1,true) end
-        if #polygon>=3 then polygon=clip(polygon,'y',low.y,-1,true) end
-        if #polygon>=3 then polygon=clip(polygon,'y',high.y,1,true) end
-        for i=2,#polygon-1 do
-            local normal=(polygon[i].p-polygon[1].p):Cross(polygon[i+1].p-polygon[1].p)
-            if math.abs(normal.z)>.001 then return true end
+        local a,b,c=triangle[1].p,triangle[2].p,triangle[3].p
+        local minZ=math.min(a.z,b.z,c.z)
+        local maxZ=math.max(a.z,b.z,c.z)
+        if maxZ>=lz and minZ<=hz and
+            math.max(a.x,b.x,c.x)>=lx and math.min(a.x,b.x,c.x)<=hx and
+            math.max(a.y,b.y,c.y)>=ly and math.min(a.y,b.y,c.y)<=hy then
+            local polygon=clip(triangle,'z',hz,1,true)
+            if #polygon>=3 then polygon=clip(polygon,'z',lz,-1,true) end
+            if #polygon>=3 then polygon=clip(polygon,'x',lx,-1,true) end
+            if #polygon>=3 then polygon=clip(polygon,'x',hx,1,true) end
+            if #polygon>=3 then polygon=clip(polygon,'y',ly,-1,true) end
+            if #polygon>=3 then polygon=clip(polygon,'y',hy,1,true) end
+            for i=2,#polygon-1 do
+                local normal=(polygon[i].p-polygon[1].p):Cross(polygon[i+1].p-polygon[1].p)
+                if math.abs(normal.z)>.001 then return true end
+            end
         end
     end
     return false
@@ -606,19 +725,29 @@ end
 local function groundGap(ent,entry,u,v,direction,reach)
     local low,high=ent:WorldSpaceAABB()
     local center=ent:WorldSpaceCenter()
+    if entry.gapKey==entry.key and entry.gapReach==reach and entry.gapLow and
+        low:DistToSqr(entry.gapLow)<1e-4 and high:DistToSqr(entry.gapHigh)<1e-4 and
+        center:DistToSqr(entry.gapCenter)<1e-4 then
+        return entry.gapValue
+    end
     -- Start the fade ray at the caster's base. Measuring from its base but
     -- sampling through its centre biases the gap on an angled light.
     local foot=Vector(center.x,center.y,low.z)
     local best,bottom=G.ShadowReceiverDepth(entry.ground,foot,u,v,direction)
-    if (not best or best-bottom>4) and G.ShadowHasFootprintContact(entry.ground,low,high) then return 0 end
-    if not best then
+    local gap
+    if (not best or best-bottom>4) and G.ShadowHasFootprintContact(entry.ground,low,high) then
+        gap=0
+    elseif not best then
         local start=foot-direction*2
         local trace=util.TraceLine({start=start,endpos=foot+direction*reach,
             mask=MASK_SOLID_BRUSHONLY})
-        if not trace.Hit then return math.huge end
-        best=trace.HitPos:Dot(direction)
+        gap=trace.Hit and math.max(trace.HitPos:Dot(direction)-bottom,0) or math.huge
+    else
+        gap=math.max(best-bottom,0)
     end
-    return math.max(best-bottom,0)
+    entry.gapKey,entry.gapReach,entry.gapValue=entry.key,reach,gap
+    entry.gapLow,entry.gapHigh,entry.gapCenter=low,high,center
+    return gap
 end
 
 local lastFrame=-1
@@ -635,7 +764,7 @@ local function update(eye)
         return
     end
     local t0=SysTime()
-    if index.revision~=(G.FieldRenderRevision or 0) or RealTime()-index.time>5 then refreshIndex() end
+    if index.revision~=(G.FieldRenderRevision or 0) then refreshIndex() end
     local movable=movableReceivers()
     stats.receivers=index.count+#movable stats.t_receivers=(SysTime()-t0)*1000
     if stats.receivers==0 then for ent in pairs(casters) do release(ent) end return end
@@ -679,12 +808,18 @@ local function update(eye)
         -- Movable walls are few: test them every frame, keyed by their own stamps.
         local hits,key=probe.hits,probe.key
         if #movable>0 then
-            hits={} for i,r in ipairs(probe.hits) do hits[i]=r end
-            local extra={}
+            local extra
             for _,r in ipairs(movable) do
-                if boxesOverlap(probe.low,probe.high,r.low,r.high) then hits[#hits+1]=r extra[#extra+1]=r.stamp end
+                if boxesOverlap(probe.low,probe.high,r.low,r.high) then
+                    if not extra then
+                        extra={}
+                        hits={}
+                        for i,h in ipairs(probe.hits) do hits[i]=h end
+                    end
+                    hits[#hits+1]=r extra[#extra+1]=r.stamp
+                end
             end
-            if #extra>0 then key=key..';'..table.concat(extra,';') end
+            if extra then key=key..';'..table.concat(extra,';') end
         end
         diagnostics[ent]={hits=#hits}
         if #hits>0 then
@@ -793,7 +928,10 @@ end)
 hook.Add('PostDrawOpaqueRenderables','rf_geomod_shadows',function(depth,_,sky3d)
     if depth or sky3d then return end
     if enabled:GetBool() and (not rShadows or rShadows:GetBool()) and not GetGlobal2Bool('RFGeoModShadowDisabled',false) then
+        local probe=G.FrameProbe
+        local at=probe and SysTime()
         drawGeoModShadows()
+        if probe then probe.shadows=probe.shadows+(SysTime()-at)*1000 end
     end
     if #active==0 then return end
     render.SetMaterial(projected)
