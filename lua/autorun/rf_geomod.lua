@@ -48,6 +48,8 @@ if SERVER then
     end
     include('rf_geomod/effects.lua')
     include('rf_geomod/physics_impacts.lua')
+    include('rf_geomod/wall_damage.lua')
+    include('rf_geomod/acf_link.lua')
     hook.Add('PlayerInitialSpawn','rf_geomod_join_state',function(ply)
         timer.Simple(3,function()
             if not IsValid(ply) then return end

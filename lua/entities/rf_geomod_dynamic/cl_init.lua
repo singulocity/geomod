@@ -24,6 +24,8 @@ function ENT:Initialize()
     self:SetModel('models/hunter/blocks/cube025x025x025.mdl')
     self:ApplyWallConfiguration({})
     self.Cuts={} self.Pieces={} self:SetSolid(SOLID_NONE)
+    -- State that arrived before this point was dropped; Think asks for it again.
+    self.PendingSnapshot,self.ActiveSnapshot,self.LocalRevision,self.FailedRevision=nil,nil,nil,nil
     self:ConfigureBounds()
     self:DrawShadow(false)
 end
@@ -317,7 +319,9 @@ net.Receive('rf_geomod_state',function()
         end
         cuts[i]=op
     end
-    if not IsValid(ent) or ent:GetClass()~='rf_geomod_dynamic' then return end
+    -- Loading a save can deliver state while the client entity exists without
+    -- its Lua methods (RF-175). Think requests it again after Initialize.
+    if not IsValid(ent) or ent:GetClass()~='rf_geomod_dynamic' or not ent.WallConfigured then return end
 
     local latest=ent.PendingSnapshot or ent.ActiveSnapshot
     local previous=latest and latest.revision or ent.LocalRevision
@@ -332,6 +336,7 @@ net.Receive('rf_geomod_state',function()
     G.ScheduleCut(ent,function(job,checkpoint)
         local snapshot=ent.PendingSnapshot
         ent.PendingSnapshot=nil
+        if not snapshot or not ent.WallConfigured then return end
         ent.ActiveSnapshot=snapshot
         applySnapshot(ent,snapshot,job,checkpoint)
         ent.ActiveSnapshot=nil
@@ -343,4 +348,24 @@ net.Receive('rf_geomod_state',function()
         freeMeshes(ent.BuildingBundle)
         ent.BuildingBundle=nil
     end)
+end)
+
+-- A wall left without its Lua methods never runs Initialize or Think, so it
+-- would stay invisible. Attach the class ourselves once that has lasted a second.
+local unattached=setmetatable({},{__mode='k'})
+timer.Create('rf_geomod_attach_walls',1,0,function()
+    for _,ent in ipairs(ents.FindByClass('rf_geomod_dynamic')) do
+        if ent.WallConfigured then
+            unattached[ent]=nil
+        elseif not unattached[ent] then
+            unattached[ent]=true
+        else
+            local methods,tab=scripted_ents.Get('rf_geomod_dynamic'),ent:GetTable()
+            if methods and tab then
+                for key,value in pairs(methods) do if tab[key]==nil then tab[key]=value end end
+                tab.Entity=ent
+                ent:Initialize()
+            end
+        end
+    end
 end)

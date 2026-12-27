@@ -45,11 +45,31 @@ end)
 Use a translucent `UnlitGeneric` scorch material with `$decal` enabled and
 a writable `$basetexturetransform`.
 
+## Weapons from other addons
+
+Explosions cut walls. So does any single hit of 300 damage or more, such as a tank shell, and stronger hits make bigger holes. Weaker guns leave no hole. `rf_geomod_heavy_hit_damage` changes that limit; 0 turns these cuts off.
+
+An addon with its own damage system can report a hit from server code:
+
+```lua
+if RFGeoMod and RFGeoMod.HitWall then
+    -- a shell, with its strength as ordinary damage
+    RFGeoMod.HitWall(entity, {position = hitPos, direction = flightDirection, damage = 2000})
+    -- an explosion on one wall, or on every wall within the radius
+    RFGeoMod.HitWall(entity, {position = center, damage = 100, blast = true})
+    RFGeoMod.BlastWalls(center, 52)
+end
+```
+
+ACF-3 is connected this way. Its explosions, including HE and HEAT shells, cut both kinds of wall. Its solid shells of about 30 mm and up cut Tool Gun walls only, because ACF treats `func_geomod` walls as part of the map.
+
 ## Known limitations/issues
 These are known problems that likely won't be addressed.
 - Displacements are outside the supported brush format
 - A test map of size 1024x1024 where the whole map is func_geomod except 128x128 units in the middle revealed cut slowdowns after about 10 cuts in the 300ms range. Though it does not appear to get exponentially worse. Results may vary per machines
 - The dynamically made GeoMod walls (so the ones cut off of static walls, or from the tool gun) have a cap of 192 collision hull. This is to prevent a crash. So eventually those types of walls refuse to cut further. The static walls don't have this problem
+
+- ACF-3 explosions still hurt things behind a wall, because ACF doesn't count the wall as armor against a blast
 
 ## Resources used
 - [Red Faction Reversed](https://github.com/rafalh/rf-reversed) to get accurate hardness and crater values

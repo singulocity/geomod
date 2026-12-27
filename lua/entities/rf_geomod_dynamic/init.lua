@@ -678,12 +678,15 @@ function ENT:ProcessSplit(job,checkpoint,landing,rockDirection)
     self.LastSplit={islands=#islands,detached=#detached,chunks=spawned,ms=(job:Time()-started)*1000}
 end
 
+-- ACF-3 calls this in place of its own prop damage (acf_link.lua).
+function ENT:ACF_OnDamage(result,info) return RFGeoMod.ACFDamage(self,result,info) end
+
 function ENT:OnTakeDamage(info)
     self.DamageEvents=(self.DamageEvents or 0)+1
     self.LastDamageType=info:GetDamageType()
     if self:IsDynamicWall() then self:TakePhysicsDamage(info) end
     if not (info:IsExplosionDamage() or info:IsDamageType(DMG_BLAST_SURFACE)) then
-        self.LastDamageResult='not_explosion_damage' return
+        self.LastDamageResult=G.HitWallFromDamage(self,info) and 'heavy_hit' or 'not_explosion_damage' return
     end
     local inflictor = info:GetInflictor()
     -- Retail robot missiles keep their crater size independently of scaled AI
@@ -709,14 +712,14 @@ function ENT:OnTakeDamage(info)
         end
     end
     local source=tostring(inflictor)
-    if self:QueueCarve(self:WorldToLocal(position),nil,radius,nil,function(accepted,reason)
+    if G.HitWall(self,{blast=true,position=position,radius=radius,travel=travel,done=function(accepted,reason)
         if not accepted then G.LogBlast(reason or 'rejected',self,position,source,'radius='..radius) end
         if IsValid(self) then
             if accepted then self.BlastDamageEvents=(self.BlastDamageEvents or 0)+1 end
             self.LastDamageResult=self.LastCutResult or 'rejected'
         end
         if accepted and onCut then onCut() end
-    end,travel,nil,nil,nil,true) then
+    end}) then
         self.LastDamageResult='queued'
         if IsValid(inflictor) then inflictor.RFGeoModCutQueued=true end
     end

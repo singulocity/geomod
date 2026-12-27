@@ -767,7 +767,7 @@ if SERVER then
     end
     function R.Damage(wall,info)
         wall.DamageEvents=(wall.DamageEvents or 0)+1
-        if not (info:IsExplosionDamage() or info:IsDamageType(DMG_BLAST_SURFACE)) then return end
+        if not (info:IsExplosionDamage() or info:IsDamageType(DMG_BLAST_SURFACE)) then G.HitWallFromDamage(wall,info) return end
         local inflictor=info:GetInflictor()
         if IsValid(inflictor) and inflictor.RFFieldBlastTick==engine.TickCount() then return end
         local crater=IsValid(inflictor) and inflictor.RFGeoModCraterRadius or 0
@@ -795,7 +795,7 @@ if SERVER then
             return
         end
         local normal=info:GetDamageForce():GetNormalized() if normal:LengthSqr()<.5 then normal=vector_up end
-        R.Blast(position,normal,crater>0 and crater or G.BlastRadius(damage),inflictor,true,nil,wall)
+        G.HitWall(wall,{blast=true,position=position,direction=-normal,radius=crater>0 and crater or G.BlastRadius(damage),inflictor=inflictor})
     end
     function R.Removed(wall)
         C.Cancel(wall)
